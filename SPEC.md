@@ -2,38 +2,117 @@
 
 ## Purpose
 - **Tier:** platform (general SPEC §10)
-- **Responsibility:** OpenTofu, Argo CD, operators and cluster configuration for Shiftify.
+- **Responsibility:** the clusters Shiftify runs on: operators, shared platform components, per-environment namespaces, the edge gateway, and how a developer runs all of it locally.
+- **Status:** Phase 0, local part (kind). AKS, OpenTofu, Argo CD, RabbitMQ, KEDA, observability, NetworkPolicies and Sealed Secrets come later (build plan).
 
 ## Resolved open decisions
 | ID | Choice | Why |
 |---|---|---|
-| O-… | | |
+| O-tenant | **Plan, not built.** Namespace `shiftify-<env>-<org>` per tenant for tenant-scoped config, Secrets, ResourceQuota and NetworkPolicy; services stay pooled in `shiftify-<env>`. Onboarding = a templated set of those objects (Helm/kustomize) applied by Argo CD. Demo tenants: two orgs in staging and prod | Matches §1 pooled tenancy; isolation of data stays with RLS, the namespace holds what differs per tenant |
+| O-edge | **Plan, not built.** One public hostname per cluster (Azure public IP DNS label), path routing as on kind; HTTPS listener with a cert-manager + Let's Encrypt (HTTP-01) certificate; Envoy Gateway `BackendTrafficPolicy` rate limit per client IP on `/api` and `/graphql`; Mailpit UI not public (port-forward) | A DNS label gives exactly one hostname, which is why kind also uses one host + paths |
+| O-observe | Open | Out of scope for Phase 0 |
+
+## Local platform decisions (Phase 0)
+| # | Decision | Why |
+|---|---|---|
+| 1 | `make` targets wrap small scripts: kind + local registry, then Tilt | One command up/down; the smoke test and memory check run without the Tilt UI |
+| 2 | Helm charts rendered by Tilt's `helm()` (= `helm template`); upstream manifests via kustomize | Same rendering Argo CD uses; the same chart + values files become Argo CD sources |
+| 3 | No Argo CD locally yet. In the Argo/AKS step, Argo CD takes over the platform layer on kind and Tilt keeps only the services being worked on | Free place to build and debug the Argo setup before AKS |
+| 4 | One host, `http://localhost`, routed by path; no TLS on kind | Same shape as the single AKS hostname; `localhost` is a browser secure context (Keycloak JS needs Web Crypto) |
+| 5 | Realm as code with **keycloak-config-cli** (a Job that makes the realm match a YAML file, creating or updating) | Works the same on kind and AKS and updates in place, so realm changes never require re-creating the realm (and losing users) |
+| 6 | Namespaces: one per operator, shared `platform`, one per environment (below) | Mirrors AKS where staging and prod share operators, Kafka and Keycloak |
+| 7 | Dev credentials generated at bring-up into Secrets; operators generate their own; `make creds` prints them. A gitignored `.env` is added only when the first external key (holidays API) arrives | Nothing secret in Git; same "generated into a Secret" idea as on AKS |
+| 8 | Profiles `core`, `events`, `all`; every JVM container has a memory limit and sizes its heap as a percentage of it (`MaxRAMPercentage`, or the operator's own percentage), never `-Xmx` | Devs start only what they need; heaps follow limits |
+| 9 | Kafka Connect image = `platform/kafka-connect-image/Dockerfile` (Strimzi Kafka image + Debezium PostgreSQL plugin, checksum-pinned). Tilt builds it locally; CI builds it to GHCR for AKS | Same image everywhere, through the normal image pipeline (scan, SBOM, sign) |
+| 10 | Apicurio Registry via its operator (`ApicurioRegistry3`), storage in PostgreSQL | Declarative like the rest of the platform; SQL is the storage Apicurio recommends for production |
+| 11 | One CNPG cluster per database user: `keycloak-db`, `apicurio-db`, and one per service (`<service>-db`, declared in the service's own chart; `smoke-db` is the template) | Strongest isolation (R3); a service owns its database end to end. Cost: one Postgres pod each, and on AKS one Azure disk each (node size must allow the disk count) |
+| 12 | Kubernetes **1.36** on kind; AKS uses the same minor | Middle of the AKS-supported range in Dec 2026 |
+
+## Environments
+| Environment | Cluster | Namespace | Hostname | Realm |
+|---|---|---|---|---|
+| dev | kind (`kind-shiftify`), one per developer | `shiftify-dev` | `http://localhost` | `shiftify-dev` |
+| staging | AKS (later) | `shiftify-staging` | AKS DNS label (O-edge) | `shiftify-staging` |
+| prod | AKS (later), same cluster | `shiftify-prod` | AKS DNS label (O-edge) | `shiftify-prod` |
+
+Per §12, operators, Kafka and Keycloak are shared per cluster; each environment has its own databases, Kafka topic prefix and realm.
+
+## Namespaces
+| Namespace | Contents |
+|---|---|
+| `cnpg-system` | CloudNativePG operator |
+| `strimzi-system` | Strimzi cluster operator (watches all namespaces) |
+| `apicurio-system` | Apicurio Registry operator (watches `platform`) |
+| `envoy-gateway-system` | Envoy Gateway controller and the Envoy proxy pods |
+| `platform` | Gateway `shiftify`; Kafka `kafka` (KRaft, Topic Operator); KafkaConnect `connect`; Apicurio `apicurio` + `apicurio-db`; Keycloak operator, `keycloak` + `keycloak-db`; Mailpit; realm Jobs |
+| `shiftify-<env>` | Services and their `<service>-db` clusters; dev also has `echo` and `smoke-db` |
+| `kube-system` | metrics-server (kind only; AKS has it built in) |
+
+Routes attach to the Gateway only from namespaces labelled `shiftify.io/gateway-routes: "true"`.
+
+## Edge
+| Path | Backend | Auth |
+|---|---|---|
+| `/auth` | Keycloak (`keycloak-service.platform:8080`, `http-relative-path=/auth`) | public |
+| `/mail` | Mailpit UI | public on kind only |
+| `/echo` | sample echo service (dev) | JWT (`SecurityPolicy echo-jwt`) |
+| `/`, `/graphql`, `/api/<service>/v1` | web, bff, services (Phase 1+) | JWT on API routes |
+
+JWT validation: issuer `http://localhost/auth/realms/shiftify-dev` (the public URL in the token), keys fetched in-cluster from Keycloak's JWKS endpoint. Audience checks are left to O-auth.
 
 ## Owned data
-The entities this service writes (it is their only writer) and their schema. Note indexes and constraints that matter.
-
-## API
-- Contract: `contracts/openapi.yaml` (or `.proto` / `.graphql`)
-- Endpoint summary: method, path, purpose and roles allowed
-
-## Events
-| Direction | Event | Schema (Apicurio ID) | Notes |
-|---|---|---|---|
-| produces | | | |
-| consumes | | | idempotency key, ordering |
-
-## Tasks (RabbitMQ)
-Queues produced or consumed, retries, DLQ. Omit if none.
+- Realm bootstrap (`envs/<env>/realm/*.yaml`): realm, roles `admin`/`manager`/`employee`, clients `web` (public, PKCE) and `dev-cli` (dev only, password grant), users `admin` and `test` (dev only). Real users are created by `auth` at runtime.
+- The PostgreSQL image catalog (`ClusterImageCatalog postgresql`, PG 18).
 
 ## Dependencies
-| Needs | From | Mechanism (sync call / replica) | Protocol |
-|---|---|---|---|
+| Needs | From | Mechanism |
+|---|---|---|
+| Container images | Docker Hub, Quay, GHCR | pulled by the kind node |
+| Charts, operator manifests | chart repos, GitHub raw (pinned tags) | fetched by Tilt on load (charts cached in `.cache/`) |
+| Debezium plugin | Maven Central (pinned, checksummed) | Docker build |
 
 ## Failure behaviour
-What still works when each dependency (DB, Kafka, RabbitMQ, each service) is down; timeouts and fallbacks.
+Local only: a crashed platform pod is restarted by its operator or Deployment; data survives pod restarts (PVCs) but not `make down`. `make up` is idempotent and re-applies everything.
 
 ## Config & secrets
-Env vars, secret names (no values), and the Helm values that differ per environment.
+| Secret | Namespace | Created by | Used by |
+|---|---|---|---|
+| `keycloak-initial-admin` | platform | Keycloak operator | realm Job (admin API) |
+| `keycloak-db-app`, `apicurio-db-app`, `<service>-db-app` | platform / `shiftify-<env>` | CNPG | Keycloak, Apicurio, services |
+| `realm-shiftify-dev-users` | platform | `scripts/dev-secrets.sh` | realm Job (user passwords), smoke test |
+
+Per-cluster differences live in `clusters/<cluster>/` (kind: NodePort gateway, Keycloak hostname, metrics-server); per-environment objects in `envs/<env>/`. All versions are pinned (README → Versions).
+
+## Dev/prod gaps
+Known differences between kind and AKS, accepted for Phase 0: no TLS on kind; NodePort + port mapping instead of a cloud load balancer; local-path disks instead of Azure disks; single replicas; Kafka without TLS/SCRAM users yet; solver function as a container (Phase 3); applied by Tilt instead of Argo CD (until the Argo step).
+
+## Notes
+- Strimzi, Keycloak and Apicurio already create NetworkPolicies for their own pods. In particular, Kafka Connect's REST port only admits the Strimzi operator. The deny-all baseline comes in Phase 4.
+- Watch items:
+  - The Keycloak operator (26.8) adds a reconciling `KeycloakOIDCClient` CRD; realms, roles and users still need keycloak-config-cli.
+  - Strimzi 1.x can mount connector plugins from an OCI image volume (`KafkaConnect.spec.plugins`) instead of a custom image. That is worth revisiting once ImageVolume is confirmed on AKS.
+
+## Memory
+Measured with `make mem` on 2026-12-10, WSL2 with 16 GB / 12 CPUs, idle after bring-up. Each profile started on a fresh cluster.
+
+| Profile | Node total (`docker stats`) | Sum of pods (`kubectl top`) | Bring-up (`make ci`) |
+|---|---|---|---|
+| `core` | 2.8 GiB | 2.1 GiB | 2 min 53 s |
+| `events` | 3.5 GiB | 2.8 GiB | 2 min 57 s |
+| `all` | **5.8 GiB** | 4.5 GiB | 4 min 28 s |
+
+Largest pods (`all`): kube-apiserver 944 Mi (it grows with the number of CRDs), Kafka Connect 749 Mi, Keycloak 624 Mi, Kafka 532 Mi, Strimzi operator 245 Mi, Apicurio 228 Mi, Keycloak operator 210 Mi, Apicurio operator 186 Mi, Topic Operator 149 Mi; each Postgres 45–85 Mi. Idle CPU is about 1.2 cores.
+
+The node total is what the machine pays. It includes the kubelet, containerd and page cache, so it is higher than the pod sum. Later phases add about 8 Spring services, the BFF and web (~3.5–4 GiB), plus RabbitMQ and observability (~1.5 GiB), for about 11–12 GiB with everything on. That fits 16 GB, but a dev normally runs a profile plus the services they work on.
 
 ## Acceptance tests
-Which general SPEC §15 criteria this service covers, plus service-level tests.
+`make smoke` (scripts/smoke.sh) checks:
+1. `smoke-db` accepts a network connection as its app user and runs with `wal_level=logical` (Debezium-ready).
+2. A KafkaTopic created through the Topic Operator round-trips a message.
+3. Kafka Connect has the Debezium `PostgresConnector` plugin loaded.
+4. Apicurio stores and returns a JSON Schema.
+5. Keycloak issues a token to the `test` user of `shiftify-dev`.
+6. Envoy returns 401 on `/echo` without a token or with a tampered one, and 200 with a valid one.
+7. Mailpit's UI answers at `/mail`.
+
+Covers the platform side of R2, R3, R18, R23 and R24 (requirements.md).

@@ -1,0 +1,7 @@
+# metrics-server (chart metrics-server, version in versions.env): per-pod CPU/memory for `kubectl top`.
+# kind only: AKS ships metrics-server as a managed add-on.
+args:
+  - --kubelet-insecure-tls   # kind's kubelet serving certs are self-signed
+resources:
+  requests: {cpu: 50m, memory: 48Mi}
+  limits: {memory: 128Mi}

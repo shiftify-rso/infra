@@ -1,0 +1,53 @@
+# Keycloak (one instance shared by all environments of a cluster; each environment has its own realm).
+# Cluster-specific settings (public hostname) are patched in clusters/<cluster>/keycloak.
+apiVersion: postgresql.cnpg.io/v1
+kind: Cluster
+metadata:
+  name: keycloak-db
+  namespace: platform
+spec:
+  instances: 1
+  imageCatalogRef: {apiGroup: postgresql.cnpg.io, kind: ClusterImageCatalog, name: postgresql, major: 18}
+  storage: {size: 1Gi}
+  bootstrap:
+    initdb: {database: keycloak, owner: keycloak}
+  postgresql:
+    parameters: {shared_buffers: 32MB, max_connections: "60"}
+  resources:
+    requests: {cpu: 50m, memory: 128Mi}
+    limits: {memory: 256Mi}
+---
+apiVersion: k8s.keycloak.org/v2beta1
+kind: Keycloak
+metadata:
+  name: keycloak
+  namespace: platform
+spec:
+  instances: 1
+  db:
+    vendor: postgres
+    host: keycloak-db-rw
+    port: 5432
+    database: keycloak
+    usernameSecret: {name: keycloak-db-app, key: username}
+    passwordSecret: {name: keycloak-db-app, key: password}
+  http:
+    # TLS ends at the gateway; Keycloak itself speaks HTTP inside the cluster.
+    httpEnabled: true
+  hostname:
+    hostname: https://keycloak.example.invalid/auth   # replaced per cluster
+    # In-cluster callers (config job, services) may use the internal URL for backchannel calls.
+    backchannelDynamic: true
+  proxy:
+    headers: xforwarded
+  ingress:
+    enabled: false   # exposed through Envoy Gateway (platform/gateway)
+  additionalOptions:
+    - name: http-relative-path
+      value: /auth
+    - name: health-enabled
+      value: "true"
+  # The image's default heap is MaxRAMPercentage=70 of this limit.
+  resources:
+    requests: {cpu: 200m, memory: 768Mi}
+    limits: {memory: 1Gi}

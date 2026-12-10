@@ -1,14 +1,161 @@
 # infra
 
-OpenTofu, Argo CD, operators and cluster configuration for Shiftify.
+Clusters, operators and platform configuration for Shiftify. Today this is the **local dev cluster**: kind + Tilt with PostgreSQL (CloudNativePG), Kafka (Strimzi, KRaft) + Kafka Connect with Debezium, Apicurio Registry, Keycloak, Envoy Gateway and Mailpit. AKS, OpenTofu and Argo CD follow (see [SPEC.md](SPEC.md)).
 
 Part of [Shiftify](https://github.com/shiftify-rso/shiftify). See the [general spec](https://github.com/shiftify-rso/shiftify/blob/main/docs/SPEC.md).
 
 | | |
 |---|---|
 | Tier | platform |
-| Owns | — |
+| Owns | clusters, namespaces, operators, gateway, dev realm bootstrap |
 | Spec | [SPEC.md](SPEC.md) |
+
+## Prerequisites
+Linux or WSL2 with Docker. Give Docker/WSL2 at least **8 GB** for the full platform (`all` profile; see [Memory](#memory)) — on WSL2 set `memory=` in `%UserProfile%\.wslconfig`.
+
+| Tool | Version | Install (Linux x86_64 / WSL2) |
+|---|---|---|
+| Docker | 24+ | https://docs.docker.com/engine/install/ |
+| kind | ≥ 0.33.0 | `curl -Lo kind https://kind.sigs.k8s.io/dl/v0.33.0/kind-linux-amd64 && sudo install kind /usr/local/bin/` |
+| kubectl | ≥ 1.35 | `curl -LO https://dl.k8s.io/release/v1.36.8/bin/linux/amd64/kubectl && sudo install kubectl /usr/local/bin/` |
+| Helm | ≥ 3.18 (tested 4.3.3) | `curl -fsSL https://get.helm.sh/helm-v4.3.3-linux-amd64.tar.gz \| tar xz && sudo install linux-amd64/helm /usr/local/bin/` |
+| Tilt | ≥ 0.37 (tested 0.38.0) | `curl -fsSL https://github.com/tilt-dev/tilt/releases/download/v0.38.0/tilt.0.38.0.linux.x86_64.tar.gz \| tar xz tilt && sudo install tilt /usr/local/bin/` |
+| make, curl | any | `sudo apt install make curl` |
+
+On macOS: `brew install kind kubectl helm tilt-dev/tap/tilt`.
+
+`make cluster` checks these versions before doing anything.
+
+## Bring-up
+```sh
+make up                      # kind cluster + local registry + whole platform; Tilt UI at http://localhost:10350
+make up PROFILE=core         # only what you need (profiles below)
+make ci                      # same, headless: returns when everything is ready (~3–5 min, depends on your network)
+make creds                   # URLs and generated passwords
+```
+`make up` only ever talks to the kube context `kind-shiftify`. Re-running it is safe.
+
+### Profiles
+| Profile | Groups (Tilt labels) | Contents |
+|---|---|---|
+| `core` | cluster, postgres, identity, edge, mail, dev | metrics-server, CNPG, Keycloak + realm, Envoy Gateway + echo, Mailpit, smoke-db |
+| `events` | cluster, postgres, events | CNPG, Strimzi, Kafka, Kafka Connect (Debezium), Apicurio |
+| `all` (default) | everything | |
+
+Combine with `make up PROFILE="core events"` (same as `all`).
+
+### Plugging in a service
+Each service repo can ship its own `Tiltfile`; the platform loads it on request:
+```sh
+make up SERVICES="staff auth"          # or: tilt up -- --services=staff --services=auth
+```
+The service Tiltfile is found at `../services/<name>/Tiltfile` (`../bff`, `../web` for those), relative to this repo inside the `shiftify` workspace; override the root with `SHIFTIFY_ROOT`. Contract for a service Tiltfile:
+- deploy into namespace `shiftify-dev`, label its resources with the service name;
+- its own database is a CNPG `Cluster` named `<service>-db` (copy [`envs/dev/smoke-db`](envs/dev/smoke-db/smoke-db.yaml)); credentials appear in Secret `<service>-db-app`;
+- depend on platform resources by name: `cnpg-operator`, `postgres-images`, `keycloak`, `realm-shiftify-dev`, `kafka`, `kafka-connect`, `apicurio`, `gateway` (Kafka ones need the `events` profile);
+- expose HTTP through an `HTTPRoute` on Gateway `platform/shiftify` with a JWT `SecurityPolicy` like [`envs/dev/echo`](envs/dev/echo).
+
+### In-cluster addresses
+| What | Address |
+|---|---|
+| Kafka bootstrap | `kafka-kafka-bootstrap.platform:9092` (plain) |
+| Kafka Connect REST | `connect-connect-api.platform:8083`, open to the Strimzi operator only (its NetworkPolicy). Declare connectors as `KafkaConnector` resources |
+| Apicurio Registry | `apicurio-app-service.platform:8080/apis/registry/v3` |
+| Keycloak | `keycloak-service.platform:8080/auth` (issuer in tokens: `http://localhost/auth/realms/shiftify-dev`) |
+| Mailpit SMTP | `mailpit.platform:1025` |
+| Service DB | `<service>-db-rw.shiftify-dev:5432` |
+
+## Smoke test
+```sh
+make smoke
+```
+Checks (skipped when the profile doesn't include the component): `smoke-db` accepts connections with `wal_level=logical`; a Kafka topic round-trips a message; the Debezium PostgreSQL plugin is loaded in Connect; Apicurio stores a schema; Keycloak issues a token for `test`; Envoy answers `/echo` with 401 without/with a tampered token and 200 with a valid one; Mailpit answers at `/mail`. Exit code 0 means all passed.
+
+By hand:
+```sh
+TOKEN=$(curl -s localhost/auth/realms/shiftify-dev/protocol/openid-connect/token \
+  -d grant_type=password -d client_id=dev-cli -d username=test \
+  --data-urlencode password="$(kubectl -n platform get secret realm-shiftify-dev-users -o jsonpath='{.data.test-password}' | base64 -d)" \
+  | sed -n 's/.*"access_token":"\([^"]*\)".*/\1/p')
+curl -i localhost/echo                                   # 401
+curl -i -H "Authorization: Bearer $TOKEN" localhost/echo # 200
+```
+
+## Memory
+```sh
+make mem      # node total (docker stats) + per namespace and top pods (kubectl top)
+```
+Measured idle on WSL2 (details in [SPEC.md → Memory](SPEC.md#memory)):
+
+| Profile | Node total | Bring-up |
+|---|---|---|
+| `core` | 2.8 GiB | ~3 min |
+| `events` | 3.5 GiB | ~3 min |
+| `all` | 5.8 GiB | ~4.5 min |
+
+Plan for about 1 GiB more per Spring service you add.
+
+## Teardown
+```sh
+make down                    # deletes the cluster and the registry; all data is gone
+make down KEEP_REGISTRY=1    # keep the registry (and its image cache)
+```
+Stopping Tilt (Ctrl-C) leaves everything running; `tilt down` removes the platform but keeps the cluster.
+
+## Layout
+```
+Makefile, Tiltfile, versions.env      entry points and pinned versions
+clusters/kind/                        kind config + kind-only overrides (NodePort gateway, Keycloak hostname, metrics-server)
+clusters/aks/                         (later) AKS overrides
+platform/<component>/                 cluster-agnostic base: chart values or kustomize manifests
+envs/dev/                             the dev environment: namespace, realm, echo + JWT policy, smoke-db
+envs/staging/, envs/prod/             (later)
+scripts/                              cluster, down, smoke, mem, creds, dev-secrets
+```
+
+## Configuration
+| Variable | Purpose | Default |
+|---|---|---|
+| `PROFILE` | profiles to start (`core`, `events`, `all`) | `all` |
+| `SERVICES` | service Tiltfiles to load | — |
+| `SHIFTIFY_ROOT` | where service repos live | `..` |
+| `KEEP_REGISTRY` | `make down` keeps the registry | `0` |
+| `BASE_URL` | smoke test edge URL | `http://localhost` |
+
+Generated credentials (never in Git): `keycloak-initial-admin` (Keycloak operator), `<name>-db-app` (CNPG), `realm-shiftify-dev-users` (`scripts/dev-secrets.sh`). They change on every new cluster; `make creds` prints them.
+
+## Versions
+| Component | Version | Pinned in |
+|---|---|---|
+| Kubernetes (kind node) | 1.36.4 (digest) | `versions.env` |
+| local registry | registry 3.1.3 | `versions.env` |
+| CloudNativePG | chart 0.29.2 / operator 1.30.2 | `versions.env` |
+| PostgreSQL | 18.7 (`minimal-trixie`) | `platform/postgres/image-catalog.yaml` |
+| Strimzi | 1.3.1 | `versions.env` |
+| Kafka | 4.3.2 (KRaft) | `platform/kafka/*.yaml`, Connect Dockerfile |
+| Debezium PostgreSQL connector | 3.7.1.Final (sha256) | `platform/kafka-connect-image/Dockerfile` |
+| Apicurio Registry + operator | 3.3.6 | `platform/apicurio-operator/kustomization.yaml` |
+| Keycloak + operator | 26.8.2 | `platform/keycloak-operator/kustomization.yaml` |
+| keycloak-config-cli | 6.6.0 (for Keycloak 26.8) | `envs/dev/realm/realm-job.yaml` |
+| Envoy Gateway | 1.10.1 | `versions.env` |
+| Mailpit | 1.34.1 | `platform/mailpit/mailpit.yaml` |
+| metrics-server | chart 3.14.0 / 0.9.0 | `versions.env` |
+| echo-server | 0.9.2 | `envs/dev/echo/echo.yaml` |
+
+Bump a version in one PR per component and run `make down ci smoke`.
+
+## Troubleshooting
+| Symptom | Fix |
+|---|---|
+| `kube context is ..., expected 'kind-shiftify'` | `make cluster` (or `kubectl config use-context kind-shiftify`) |
+| `make cluster`: port 80 already in use | stop whatever listens on 80 (`sudo ss -ltnp 'sport = :80'`), or change `hostPort` in `clusters/kind/cluster.yaml` and use `BASE_URL=http://localhost:<port>` |
+| Pods `Pending`, `OOMKilled`, or the node very slow | not enough memory for the profile: raise the WSL2/Docker limit or use `PROFILE=core` / `PROFILE=events` |
+| `too many open files` / pods crash on start | raise inotify limits: `sudo sysctl fs.inotify.max_user_instances=512 fs.inotify.max_user_watches=524288` |
+| Keycloak login page says "HTTPS required" | use `http://localhost`, not the machine's IP |
+| `realm-shiftify-dev` Job failing | it waits for Keycloak; check its log in the Tilt UI. After editing `envs/dev/realm/shiftify-dev.yaml` Tilt re-runs it |
+| Envoy returns 500/`Jwks remote fetch is failed` | Keycloak not ready yet or the realm Job hasn't run; wait and retry |
+| Docker Hub `toomanyrequests` | `docker login` (pull rate limits apply to anonymous pulls) |
+| Start over | `make down && make up` |
 
 ## License
 [Apache-2.0](LICENSE)

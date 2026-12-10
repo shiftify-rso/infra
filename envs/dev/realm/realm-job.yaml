@@ -1,0 +1,51 @@
+# keycloak-config-cli: makes the realm match shiftify-dev.yaml (creates or updates; idempotent).
+# Runs in platform because it needs Keycloak's admin Secret. Under Argo CD this becomes a PostSync hook.
+apiVersion: batch/v1
+kind: Job
+metadata:
+  name: realm-shiftify-dev
+  namespace: platform
+  labels: {app.kubernetes.io/name: keycloak-config-cli, app.kubernetes.io/part-of: shiftify}
+spec:
+  backoffLimit: 6
+  ttlSecondsAfterFinished: 86400
+  template:
+    metadata:
+      labels: {app.kubernetes.io/name: keycloak-config-cli}
+    spec:
+      restartPolicy: OnFailure
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 1001
+        seccompProfile: {type: RuntimeDefault}
+      containers:
+        - name: keycloak-config-cli
+          # Built for Keycloak 26.8.x; bump together with the Keycloak operator tag.
+          image: adorsys/keycloak-config-cli:6.6.0-26.8.1
+          env:
+            - {name: KEYCLOAK_URL, value: "http://keycloak-service.platform.svc:8080/auth"}
+            - name: KEYCLOAK_USER
+              valueFrom: {secretKeyRef: {name: keycloak-initial-admin, key: username}}
+            - name: KEYCLOAK_PASSWORD
+              valueFrom: {secretKeyRef: {name: keycloak-initial-admin, key: password}}
+            - {name: KEYCLOAK_AVAILABILITYCHECK_ENABLED, value: "true"}
+            - {name: KEYCLOAK_AVAILABILITYCHECK_TIMEOUT, value: 300s}
+            - {name: IMPORT_FILES_LOCATIONS, value: "/config/*"}
+            - {name: IMPORT_VARSUBSTITUTION_ENABLED, value: "true"}
+            - name: REALM_ADMIN_PASSWORD
+              valueFrom: {secretKeyRef: {name: realm-shiftify-dev-users, key: admin-password}}
+            - name: REALM_TEST_PASSWORD
+              valueFrom: {secretKeyRef: {name: realm-shiftify-dev-users, key: test-password}}
+            - {name: JAVA_TOOL_OPTIONS, value: "-XX:MaxRAMPercentage=75"}
+          resources:
+            requests: {cpu: 100m, memory: 256Mi}
+            limits: {memory: 512Mi}
+          securityContext:
+            allowPrivilegeEscalation: false
+            capabilities: {drop: [ALL]}
+          volumeMounts:
+            - {name: config, mountPath: /config, readOnly: true}
+      volumes:
+        - name: config
+          configMap:
+            name: realm-shiftify-dev

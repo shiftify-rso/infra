@@ -1,0 +1,19 @@
+# Apicurio Registry 3 operator, installed from its release manifest (no Helm chart upstream).
+# Version pin: the URL below + the images inside it.
+apiVersion: kustomize.config.k8s.io/v1beta1
+kind: Kustomization
+namespace: apicurio-system
+resources:
+  - https://raw.githubusercontent.com/Apicurio/apicurio-registry/3.3.6/operator/install/apicurio-registry-operator-3.3.6.yaml
+patches:
+  - target: {kind: ClusterRoleBinding, name: apicurio-registry-operator-clusterrolebinding}
+    patch: |-
+      - op: replace
+        path: /subjects/0/namespace
+        value: apicurio-system
+  - target: {kind: Deployment}
+    patch: |-
+      # Watch only the platform namespace (the env var otherwise comes from an OLM annotation).
+      - op: replace
+        path: /spec/template/spec/containers/0/env/2
+        value: {name: APICURIO_OPERATOR_WATCHED_NAMESPACES, value: platform}

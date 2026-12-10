@@ -1,0 +1,20 @@
+# kind has no cloud load balancer: expose the proxy as NodePort 30080, which
+# clusters/kind/cluster.yaml maps to 127.0.0.1:80 on the host.
+apiVersion: kustomize.config.k8s.io/v1beta1
+kind: Kustomization
+resources:
+  - ../../../platform/gateway
+patches:
+  - target: {kind: EnvoyProxy, name: shiftify-proxy}
+    patch: |-
+      - op: replace
+        path: /spec/provider/kubernetes/envoyService
+        value:
+          type: NodePort
+          patch:
+            type: StrategicMerge
+            value:
+              spec:
+                ports:
+                  - port: 80
+                    nodePort: 30080

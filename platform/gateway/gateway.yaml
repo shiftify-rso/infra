@@ -1,0 +1,50 @@
+# The single edge Gateway. One hostname, routed by path (SPEC → Edge):
+#   /auth → Keycloak, /mail → Mailpit, /echo → sample (envs/dev), later / → web, /graphql → bff, /api/<svc>/v1 → services
+apiVersion: gateway.envoyproxy.io/v1alpha1
+kind: EnvoyProxy
+metadata:
+  name: shiftify-proxy
+  namespace: envoy-gateway-system
+spec:
+  provider:
+    type: Kubernetes
+    kubernetes:
+      envoyService:
+        type: LoadBalancer   # kind: patched to NodePort in clusters/kind/gateway
+      envoyDeployment:
+        replicas: 1
+        container:
+          resources:
+            requests: {cpu: 50m, memory: 64Mi}
+            limits: {memory: 256Mi}
+---
+apiVersion: gateway.networking.k8s.io/v1
+kind: GatewayClass
+metadata:
+  name: envoy
+spec:
+  controllerName: gateway.envoyproxy.io/gatewayclass-controller
+  parametersRef:
+    group: gateway.envoyproxy.io
+    kind: EnvoyProxy
+    name: shiftify-proxy
+    namespace: envoy-gateway-system
+---
+apiVersion: gateway.networking.k8s.io/v1
+kind: Gateway
+metadata:
+  name: shiftify
+  namespace: platform
+spec:
+  gatewayClassName: envoy
+  listeners:
+    # Plain HTTP for now; on AKS an HTTPS listener with a cert-manager certificate is added (O-edge).
+    - name: http
+      protocol: HTTP
+      port: 80
+      allowedRoutes:
+        namespaces:
+          from: Selector
+          selector:
+            matchLabels:
+              shiftify.io/gateway-routes: "true"

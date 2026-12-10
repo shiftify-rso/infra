@@ -1,0 +1,17 @@
+# kind cluster for the dev environment. Created by scripts/cluster.sh (node image pinned in versions.env).
+kind: Cluster
+apiVersion: kind.x-k8s.io/v1alpha4
+name: shiftify
+nodes:
+  - role: control-plane
+    extraPortMappings:
+      # Envoy Gateway's proxy Service is a NodePort (30080) on kind; on AKS it is a LoadBalancer.
+      - containerPort: 30080
+        hostPort: 80
+        listenAddress: "127.0.0.1"
+        protocol: TCP
+containerdConfigPatches:
+  # Let containerd read per-registry config from certs.d, used for the local registry (scripts/cluster.sh).
+  - |-
+    [plugins."io.containerd.cri.v1.images".registry]
+      config_path = "/etc/containerd/certs.d"
