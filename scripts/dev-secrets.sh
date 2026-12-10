@@ -19,5 +19,19 @@ ensure_secret() { # ensure_secret <namespace> <name> <key>...
   info "secret $ns/$name created"
 }
 
+ensure_basic_auth() { # ensure_basic_auth <namespace> <name> <username>  (format CNPG managed roles require)
+  local ns=$1 name=$2 user=$3
+  if kc -n "$ns" get secret "$name" >/dev/null 2>&1; then
+    info "secret $ns/$name exists"
+    return
+  fi
+  kc -n "$ns" create secret generic "$name" --type=kubernetes.io/basic-auth \
+    "--from-literal=username=$user" "--from-literal=password=$(gen)" >/dev/null
+  kc -n "$ns" label secret "$name" app.kubernetes.io/part-of=shiftify shiftify.io/generated=dev cnpg.io/reload=true >/dev/null
+  info "secret $ns/$name created"
+}
+
 # Passwords for the users of the shiftify-dev realm (envs/dev/realm).
 ensure_secret platform realm-shiftify-dev-users admin-password test-password
+# Debezium's database user for the smoke DB (envs/dev/smoke-db).
+ensure_basic_auth shiftify-dev smoke-db-debezium debezium

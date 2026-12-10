@@ -16,7 +16,8 @@ spec:
       - id: 0
         type: persistent-claim
         size: 5Gi
-        deleteClaim: true
+        # Keep the volume if the Kafka resource is deleted (protects prod data); on kind `make down` removes it anyway.
+        deleteClaim: false
         kraftMetadata: shared
   resources:
     requests: {cpu: 200m, memory: 1Gi}

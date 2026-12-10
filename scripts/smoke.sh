@@ -58,6 +58,40 @@ check_connect() {
   if grep -q 'io.debezium.connector.postgresql.PostgresConnector' <<<"$out"; then ok "$name"; else bad "$name" "$out"; fi
 }
 
+# 3b. Change data capture end to end: a row inserted into smoke-db's outbox table (as the app user)
+#     arrives on Kafka through the Debezium connector. This is the path every service's events take.
+check_cdc() {
+  local name="cdc: outbox row → Debezium → Kafka"
+  has platform kafkaconnector.kafka.strimzi.io/smoke-db-outbox || { skp "$name" "needs profile all (events + dev)"; return; }
+  if ! kc -n platform wait kafkaconnector/smoke-db-outbox --for=condition=Ready --timeout=120s >/dev/null 2>&1; then
+    bad "$name" "connector not ready: $(kc -n platform get kafkaconnector smoke-db-outbox -o jsonpath='{.status.conditions[*].message}')"
+    return
+  fi
+  # Wait until Debezium is streaming from its slot, so the insert below cannot be missed.
+  local i active=""
+  for i in $(seq 1 30); do
+    active=$(kc -n shiftify-dev exec smoke-db-1 -c postgres -- psql -Atc \
+      "select active from pg_replication_slots where slot_name = 'debezium_smoke'" 2>/dev/null)
+    [ "$active" = t ] && break
+    sleep 2
+  done
+  [ "$active" = t ] || { bad "$name" "replication slot debezium_smoke not active"; return; }
+
+  local marker="cdc-$(date +%s)-$RANDOM" uri pod out
+  uri=$(secret_value shiftify-dev smoke-db-app uri)
+  kc -n shiftify-dev exec smoke-db-1 -c postgres -- psql "$uri" -qAtc \
+    "insert into outbox (id, aggregatetype, aggregateid, type, payload)
+     values (gen_random_uuid(), 'smoke', '1', 'SmokeTested', jsonb_build_object('marker', '$marker'))" >/dev/null \
+    || { bad "$name" "insert into outbox failed"; return; }
+  pod=$(kc -n platform get pod -l strimzi.io/cluster=kafka,strimzi.io/broker-role=true -o name | head -1)
+  for i in 1 2 3; do
+    out=$(kc -n platform exec "$pod" -c kafka -- bin/kafka-console-consumer.sh --bootstrap-server localhost:9092 \
+      --topic smoke.public.outbox --from-beginning --timeout-ms 15000 2>/dev/null)
+    grep -q "$marker" <<<"$out" && { ok "$name (topic smoke.public.outbox)"; return; }
+  done
+  bad "$name" "row with marker $marker not seen on smoke.public.outbox"
+}
+
 # 4. Apicurio: register a JSON Schema and read it back (exercises the registry and its database).
 check_apicurio() {
   local name="apicurio: schema registered and read back"
@@ -67,8 +101,9 @@ check_apicurio() {
   [ -n "$svc" ] || { bad "$name" "registry Service not found"; return; }
   id="smoke-$RANDOM"
   url="http://${svc#service/}.platform.svc:8080/apis/registry/v3"
+  # The Connect pod has curl and is part of the same profile.
   pod=$(kc -n platform get pod -l strimzi.io/cluster=connect,strimzi.io/kind=KafkaConnect -o name | head -1)
-  [ -n "$pod" ] || pod=$(kc -n platform get pod -l app.kubernetes.io/name=mailpit -o name | head -1)
+  [ -n "$pod" ] || { bad "$name" "no Kafka Connect pod to run curl from"; return; }
   out=$(kc -n platform exec "$pod" -- curl -fsS -X POST "$url/groups/smoke/artifacts" \
     -H 'Content-Type: application/json' \
     -d "{\"artifactId\":\"$id\",\"artifactType\":\"JSON\",\"firstVersion\":{\"content\":{\"contentType\":\"application/json\",\"content\":\"{\\\"type\\\":\\\"object\\\"}\"}}}" 2>&1) \
@@ -114,6 +149,7 @@ check_mailpit() {
 check_postgres
 check_kafka
 check_connect
+check_cdc
 check_apicurio
 check_keycloak
 check_gateway

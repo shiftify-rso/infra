@@ -24,7 +24,8 @@ Build plan Phase 0. The local part is done; the AKS part comes next.
 | Envoy Gateway: one host, path routes, JWT policy against Keycloak | done |
 | Mailpit, metrics-server | done |
 | Smoke test, memory measurement | done (all profiles pass; `all` uses 5.8 GiB) |
-| AKS (OpenTofu), Argo CD + Image Updater, staging/prod envs | next (Phase 0, AKS part) |
+| Debezium end to end: outbox row → Kafka (smoke-db template) | done |
+| AKS (OpenTofu), Argo CD + Image Updater, prod env | next (Phase 0, AKS part) |
 | TLS + rate limiting at the edge (O-edge), CI for the Connect image | next |
 | RabbitMQ, KEDA | Phase 3 |
 | Observability, deny-all NetworkPolicies, Sealed Secrets, Kafka TLS/users | Phase 4 |
@@ -71,7 +72,14 @@ make up SERVICES="staff auth"          # or: tilt up -- --services=staff --servi
 The service Tiltfile is found at `../services/<name>/Tiltfile` (`../bff`, `../web` for those), relative to this repo inside the `shiftify` workspace; override the root with `SHIFTIFY_ROOT`. Contract for a service Tiltfile:
 - deploy into namespace `shiftify-dev`, label its resources with the service name;
 - its own database is a CNPG `Cluster` named `<service>-db` (copy [`envs/dev/smoke-db`](envs/dev/smoke-db/smoke-db.yaml)); credentials appear in Secret `<service>-db-app`;
-- depend on platform resources by name: `cnpg-operator`, `postgres-images`, `keycloak`, `realm-shiftify-dev`, `kafka`, `kafka-connect`, `apicurio`, `gateway` (Kafka ones need the `events` profile);
+- if it publishes events (transactional outbox), also copy the rest of that template:
+  - the `debezium` managed role and the `Publication` on `public.outbox`;
+  - the Role/RoleBinding that lets Kafka Connect read `<service>-db-debezium`;
+  - a `KafkaConnector` in namespace `platform` like [`envs/dev/smoke-cdc`](envs/dev/smoke-cdc/connector.yaml).
+
+  When removing a connector, drop its replication slot, or Postgres keeps WAL forever;
+- validate JWTs with **both** `spring.security.oauth2.resourceserver.jwt.jwk-set-uri: http://keycloak-service.platform.svc:8080/auth/realms/shiftify-dev/protocol/openid-connect/certs` and `issuer-uri: http://localhost/auth/realms/shiftify-dev`. Never use `issuer-uri` alone: inside a pod `localhost` is the pod itself, so OIDC discovery fails at startup. With both set, Spring fetches keys from the internal URL and uses `issuer-uri` only to check the `iss` claim. The same applies to web's server side;
+- depend on platform resources by name: `cnpg-operator`, `postgres-images`, `dev-secrets`, `keycloak`, `realm-shiftify-dev`, `kafka`, `kafka-connect`, `apicurio`, `gateway` (Kafka ones need the `events` profile);
 - expose HTTP through an `HTTPRoute` on Gateway `platform/shiftify` with a JWT `SecurityPolicy` like [`envs/dev/echo`](envs/dev/echo).
 
 ### In-cluster addresses
@@ -88,7 +96,7 @@ The service Tiltfile is found at `../services/<name>/Tiltfile` (`../bff`, `../we
 ```sh
 make smoke
 ```
-Checks (skipped when the profile doesn't include the component): `smoke-db` accepts connections with `wal_level=logical`; a Kafka topic round-trips a message; the Debezium PostgreSQL plugin is loaded in Connect; Apicurio stores a schema; Keycloak issues a token for `test`; Envoy answers `/echo` with 401 without/with a tampered token and 200 with a valid one; Mailpit answers at `/mail`. Exit code 0 means all passed.
+Checks (skipped when the profile doesn't include the component): `smoke-db` accepts connections with `wal_level=logical`; a Kafka topic round-trips a message; the Debezium PostgreSQL plugin is loaded in Connect; a row inserted into `smoke-db`'s outbox table arrives on Kafka through Debezium (profile `all`); Apicurio stores a schema; Keycloak issues a token for `test`; Envoy answers `/echo` with 401 without/with a tampered token and 200 with a valid one; Mailpit answers at `/mail`. Exit code 0 means all passed.
 
 By hand:
 ```sh
@@ -128,7 +136,7 @@ clusters/kind/                        kind config + kind-only overrides (NodePor
 clusters/aks/                         (later) AKS overrides
 platform/<component>/                 cluster-agnostic base: chart values or kustomize manifests
 envs/dev/                             the dev environment: namespace, realm, echo + JWT policy, smoke-db
-envs/staging/, envs/prod/             (later)
+envs/prod/                            (later) the prod environment on AKS
 scripts/                              cluster, down, smoke, mem, creds, dev-secrets
 ```
 
@@ -153,15 +161,15 @@ Generated credentials (never in Git): `keycloak-initial-admin` (Keycloak operato
 | Strimzi | 1.3.1 | `versions.env` |
 | Kafka | 4.3.2 (KRaft) | `platform/kafka/*.yaml`, Connect Dockerfile |
 | Debezium PostgreSQL connector | 3.7.1.Final (sha256) | `platform/kafka-connect-image/Dockerfile` |
-| Apicurio Registry + operator | 3.3.6 | `platform/apicurio-operator/kustomization.yaml` |
-| Keycloak + operator | 26.8.2 | `platform/keycloak-operator/kustomization.yaml` |
+| Apicurio Registry + operator | 3.3.6 | `versions.env` → vendored by `scripts/vendor.sh` into `platform/apicurio-operator/upstream/` |
+| Keycloak + operator | 26.8.2 | `versions.env` → vendored by `scripts/vendor.sh` into `platform/keycloak-operator/upstream/` |
 | keycloak-config-cli | 6.6.0 (for Keycloak 26.8) | `envs/dev/realm/realm-job.yaml` |
 | Envoy Gateway | 1.10.1 | `versions.env` |
 | Mailpit | 1.34.1 | `platform/mailpit/mailpit.yaml` |
 | metrics-server | chart 3.14.0 / 0.9.0 | `versions.env` |
 | echo-server | 0.9.2 | `envs/dev/echo/echo.yaml` |
 
-Bump a version in one PR per component and run `make down ci smoke`.
+Bump a version in one PR per component and run `make down ci smoke`. For Keycloak or Apicurio, change `versions.env`, run `scripts/vendor.sh` and review the diff; bump keycloak-config-cli together with Keycloak.
 
 ## Troubleshooting
 | Symptom | Fix |

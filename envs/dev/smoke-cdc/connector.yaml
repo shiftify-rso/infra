@@ -1,0 +1,35 @@
+# Debezium connector for the smoke-db outbox table (template for a service's outbox connector).
+# Rows inserted into smoke.public.outbox appear on topic smoke.public.outbox.
+# Topic names and the outbox event router are decided per producer (O-events); this one stays plain.
+apiVersion: kafka.strimzi.io/v1
+kind: KafkaConnector
+metadata:
+  name: smoke-db-outbox
+  namespace: platform          # KafkaConnectors live next to the KafkaConnect cluster
+  labels:
+    strimzi.io/cluster: connect
+spec:
+  class: io.debezium.connector.postgresql.PostgresConnector
+  tasksMax: 1
+  autoRestart:
+    enabled: true
+  config:
+    database.hostname: smoke-db-rw.shiftify-dev.svc
+    database.port: 5432
+    database.dbname: smoke
+    database.user: debezium
+    database.password: ${secrets:shiftify-dev/smoke-db-debezium:password}
+    topic.prefix: smoke
+    plugin.name: pgoutput
+    publication.name: debezium
+    publication.autocreate.mode: disabled
+    # The slot survives connector deletion and then retains WAL: drop it when removing a connector.
+    slot.name: debezium_smoke
+    table.include.list: public.outbox
+    snapshot.mode: no_data
+    topic.creation.default.replication.factor: -1
+    topic.creation.default.partitions: 1
+    key.converter: org.apache.kafka.connect.json.JsonConverter
+    key.converter.schemas.enable: false
+    value.converter: org.apache.kafka.connect.json.JsonConverter
+    value.converter.schemas.enable: false

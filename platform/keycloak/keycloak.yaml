@@ -1,4 +1,4 @@
-# Keycloak (one instance shared by all environments of a cluster; each environment has its own realm).
+# Keycloak (one instance per cluster; the cluster's environment has its realm, e.g. shiftify-dev).
 # Cluster-specific settings (public hostname) are patched in clusters/<cluster>/keycloak.
 apiVersion: postgresql.cnpg.io/v1
 kind: Cluster

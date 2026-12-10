@@ -109,6 +109,7 @@ KC = 'kubectl --context %s ' % CONTEXT
 if enabled('cluster'):
     ns = str(kustomize('platform/namespaces')) + '\n---\n' + str(read_file('envs/dev/namespace.yaml'))
     deploy('namespaces', blob(ns), 'cluster')
+    local_resource('dev-secrets', 'scripts/dev-secrets.sh', labels=['cluster'], resource_deps=['namespaces'])
     deploy('metrics-server', helm(
         chart('metrics-server', V['METRICS_SERVER_CHART_VERSION'], repo='https://kubernetes-sigs.github.io/metrics-server/'),
         name='metrics-server', namespace='kube-system',
@@ -130,7 +131,6 @@ if enabled('identity'):
     kc = kustomize('clusters/kind/keycloak')
     deploy('keycloak-db', only(kc, ['Cluster']), 'identity', deps=PG)
     deploy('keycloak', without(kc, ['Cluster']), 'identity', deps=['keycloak-operator', 'keycloak-db'])
-    local_resource('dev-secrets', 'scripts/dev-secrets.sh', labels=['identity'], resource_deps=['namespaces'])
     deploy('realm-shiftify-dev', kustomize('envs/dev/realm'), 'identity', deps=['keycloak', 'dev-secrets'])
 
 # --- edge (Envoy Gateway) ----------------------------------------------------
@@ -152,7 +152,7 @@ if enabled('mail'):
 
 # --- dev environment extras ----------------------------------------------------
 if enabled('dev'):
-    deploy('smoke-db', kustomize('envs/dev/smoke-db'), 'dev', deps=PG)
+    deploy('smoke-db', kustomize('envs/dev/smoke-db'), 'dev', deps=PG + ['dev-secrets'])
 
 # --- events (Kafka, Connect, Apicurio) -------------------------------------------
 if enabled('events'):
@@ -170,6 +170,10 @@ if enabled('events'):
     ap = kustomize('platform/apicurio')
     deploy('apicurio-db', only(ap, ['Cluster']), 'events', deps=PG)
     deploy('apicurio', without(ap, ['Cluster']), 'events', deps=['apicurio-operator', 'apicurio-db'])
+
+# Outbox → Debezium → Kafka for the smoke DB: needs both the dev and events groups (profile all).
+if enabled('events') and enabled('dev'):
+    deploy('smoke-cdc', kustomize('envs/dev/smoke-cdc'), 'events', deps=['kafka-connect', 'smoke-db'])
 
 # --- services (each repo brings its own Tiltfile) -----------------------------------
 # Contract for a service Tiltfile: deploy into namespace shiftify-dev, label resources with the
