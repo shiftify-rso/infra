@@ -1,0 +1,11 @@
+# CloudNativePG operator (chart cloudnative-pg, version in versions.env). Watches all namespaces.
+config:
+  clusterWide: true
+crds:
+  create: true
+replicaCount: 1
+resources:
+  requests: {cpu: 50m, memory: 96Mi}
+  limits: {memory: 256Mi}
+monitoring:
+  podMonitorEnabled: false

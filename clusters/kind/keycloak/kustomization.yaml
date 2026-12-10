@@ -1,0 +1,11 @@
+# kind: Keycloak is reached at http://localhost/auth through the gateway.
+apiVersion: kustomize.config.k8s.io/v1beta1
+kind: Kustomization
+resources:
+  - ../../../platform/keycloak
+patches:
+  - target: {kind: Keycloak, name: keycloak}
+    patch: |-
+      - op: replace
+        path: /spec/hostname/hostname
+        value: http://localhost/auth

@@ -1,0 +1,41 @@
+# JWT authentication at the edge for the dev environment's routes (SPEC §11: JWT on every API route).
+# issuer = the public URL in the token; keys are fetched in-cluster from Keycloak.
+# The pattern every service route will reuse (one SecurityPolicy per route, or per Gateway later).
+apiVersion: gateway.envoyproxy.io/v1alpha1
+kind: SecurityPolicy
+metadata:
+  name: echo-jwt
+  namespace: shiftify-dev
+spec:
+  targetRefs:
+    - group: gateway.networking.k8s.io
+      kind: HTTPRoute
+      name: echo
+  jwt:
+    providers:
+      - name: keycloak
+        issuer: http://localhost/auth/realms/shiftify-dev
+        remoteJWKS:
+          uri: http://keycloak-service.platform.svc.cluster.local:8080/auth/realms/shiftify-dev/protocol/openid-connect/certs
+          backendRefs:
+            - group: ""
+              kind: Service
+              name: keycloak-service
+              namespace: platform
+              port: 8080
+---
+# Allows policies in shiftify-dev to reference the Keycloak Service in platform.
+apiVersion: gateway.networking.k8s.io/v1beta1
+kind: ReferenceGrant
+metadata:
+  name: shiftify-dev-to-keycloak
+  namespace: platform
+spec:
+  from:
+    - group: gateway.envoyproxy.io
+      kind: SecurityPolicy
+      namespace: shiftify-dev
+  to:
+    - group: ""
+      kind: Service
+      name: keycloak-service

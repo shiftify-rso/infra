@@ -1,0 +1,81 @@
+# Sample per-service database (decision 11: one CNPG cluster per service) with everything the
+# transactional outbox needs. This is the template a service chart copies, with smoke → <service>:
+#   Cluster <service>-db: database and owner <service> (Secret <service>-db-app), plus role debezium
+#   Publication debezium on table public.outbox
+#   Role/RoleBinding letting Kafka Connect read Secret <service>-db-debezium
+#   KafkaConnector (in platform, next to Kafka Connect): envs/dev/smoke-cdc
+apiVersion: postgresql.cnpg.io/v1
+kind: Cluster
+metadata:
+  name: smoke-db
+  namespace: shiftify-dev
+spec:
+  instances: 1
+  imageCatalogRef: {apiGroup: postgresql.cnpg.io, kind: ClusterImageCatalog, name: postgresql, major: 18}
+  storage: {size: 1Gi}
+  bootstrap:
+    initdb:
+      database: smoke
+      owner: smoke
+      # A service creates its outbox table with its own migrations (Flyway); the smoke DB has no app, so it is created here.
+      postInitApplicationSQL:
+        - >-
+          CREATE TABLE public.outbox (
+            id uuid PRIMARY KEY, aggregatetype text NOT NULL, aggregateid text NOT NULL,
+            type text NOT NULL, payload jsonb NOT NULL, created_at timestamptz NOT NULL DEFAULT now())
+        - ALTER TABLE public.outbox OWNER TO smoke
+  managed:
+    roles:
+      # Debezium's user: logical replication + read-only access to this cluster's one database.
+      - name: debezium
+        ensure: present
+        login: true
+        replication: true
+        inRoles: [pg_read_all_data]
+        passwordSecret: {name: smoke-db-debezium}   # kubernetes.io/basic-auth; dev: scripts/dev-secrets.sh, prod: Sealed Secret
+  postgresql:
+    parameters: {shared_buffers: 32MB, max_connections: "40"}   # wal_level=logical is the CNPG default
+  resources:
+    requests: {cpu: 50m, memory: 128Mi}
+    limits: {memory: 256Mi}
+---
+# Only the outbox table is published; Debezium reads this publication and never creates its own.
+apiVersion: postgresql.cnpg.io/v1
+kind: Publication
+metadata:
+  name: smoke-db-debezium
+  namespace: shiftify-dev
+spec:
+  cluster: {name: smoke-db}
+  dbname: smoke
+  name: debezium
+  target:
+    objects:
+      - table: {schema: public, name: outbox}
+---
+# Kafka Connect (service account connect-connect in platform) may read only this Secret,
+# referenced in the connector config as ${secrets:shiftify-dev/smoke-db-debezium:password}.
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata:
+  name: smoke-db-debezium-reader
+  namespace: shiftify-dev
+rules:
+  - apiGroups: [""]
+    resources: [secrets]
+    resourceNames: [smoke-db-debezium]
+    verbs: [get]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata:
+  name: smoke-db-debezium-reader
+  namespace: shiftify-dev
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: Role
+  name: smoke-db-debezium-reader
+subjects:
+  - kind: ServiceAccount
+    name: connect-connect
+    namespace: platform

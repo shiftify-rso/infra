@@ -1,0 +1,30 @@
+# Apicurio Registry 3 operator from its release manifest (no Helm chart upstream),
+# vendored in upstream/ by scripts/vendor.sh (version: APICURIO_VERSION in versions.env).
+apiVersion: kustomize.config.k8s.io/v1beta1
+kind: Kustomization
+namespace: apicurio-system
+resources:
+  - upstream/apicurio-registry-operator.yaml
+patches:
+  - target: {kind: ClusterRoleBinding, name: apicurio-registry-operator-clusterrolebinding}
+    patch: |-
+      - op: replace
+        path: /subjects/0/namespace
+        value: apicurio-system
+  # Strategic merge: env entries are matched by name, so a version bump can't shift what gets replaced.
+  # Watch only platform (upstream reads this from an OLM annotation, absent without OLM).
+  - target: {kind: Deployment}
+    patch: |-
+      apiVersion: apps/v1
+      kind: Deployment
+      metadata:
+        name: apicurio-registry-operator
+      spec:
+        template:
+          spec:
+            containers:
+              - name: apicurio-registry-operator
+                env:
+                  - name: APICURIO_OPERATOR_WATCHED_NAMESPACES
+                    value: platform
+                    valueFrom: null

@@ -1,0 +1,25 @@
+# Keycloak operator from the upstream release manifests (no Helm chart upstream),
+# vendored in upstream/ by scripts/vendor.sh (version: KEYCLOAK_VERSION in versions.env).
+# The operator watches its own namespace, so it runs in platform next to the Keycloak instance.
+apiVersion: kustomize.config.k8s.io/v1beta1
+kind: Kustomization
+namespace: platform
+resources:
+  - upstream/keycloaks.k8s.keycloak.org-v1.yml
+  - upstream/keycloakrealmimports.k8s.keycloak.org-v1.yml
+  - upstream/keycloakoidcclients.k8s.keycloak.org-v1.yml
+  - upstream/keycloaksamlclients.k8s.keycloak.org-v1.yml
+  - upstream/kubernetes.yml
+patches:
+  - target: {kind: ClusterRoleBinding}
+    patch: |-
+      - op: replace
+        path: /subjects/0/namespace
+        value: platform
+  - target: {kind: Deployment, name: keycloak-operator}
+    patch: |-
+      - op: add
+        path: /spec/template/spec/containers/0/resources
+        value:
+          requests: {cpu: 50m, memory: 192Mi}
+          limits: {memory: 384Mi}

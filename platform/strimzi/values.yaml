@@ -1,0 +1,7 @@
+# Strimzi cluster operator (chart strimzi-kafka-operator, version in versions.env).
+# Runs in strimzi-system and manages Kafka resources in any namespace (the Kafka cluster lives in platform).
+watchAnyNamespace: true
+replicas: 1
+resources:
+  requests: {cpu: 100m, memory: 256Mi}
+  limits: {memory: 384Mi}

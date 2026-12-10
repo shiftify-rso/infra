@@ -1,0 +1,10 @@
+# The dev environment namespace: services, their databases, the sample echo service.
+apiVersion: v1
+kind: Namespace
+metadata:
+  name: shiftify-dev
+  labels:
+    app.kubernetes.io/part-of: shiftify
+    shiftify.io/tier: environment
+    shiftify.io/environment: dev
+    shiftify.io/gateway-routes: "true"

@@ -55,3 +55,7 @@ charts/*.tgz
 .DS_Store
 .env
 .env.*
+
+# Local cluster (chart cache, Tilt args)
+.cache/
+tilt_config.json

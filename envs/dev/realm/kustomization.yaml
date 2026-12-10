@@ -1,0 +1,11 @@
+apiVersion: kustomize.config.k8s.io/v1beta1
+kind: Kustomization
+resources:
+  - realm-job.yaml
+# The generated name carries a content hash, so editing the realm file changes the Job spec
+# and the Job is re-run (Tilt replaces it; under Argo CD it is a hook anyway).
+configMapGenerator:
+  - name: realm-shiftify-dev
+    namespace: platform
+    files:
+      - shiftify-dev.yaml

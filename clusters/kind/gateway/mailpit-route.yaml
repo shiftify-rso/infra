@@ -1,0 +1,15 @@
+# kind only: Mailpit UI at /mail. Never public on AKS (SPEC → O-edge); there it is reached by port-forward.
+apiVersion: gateway.networking.k8s.io/v1
+kind: HTTPRoute
+metadata:
+  name: mailpit
+  namespace: platform
+spec:
+  parentRefs:
+    - name: shiftify
+  rules:
+    - matches:
+        - path: {type: PathPrefix, value: /mail}
+      backendRefs:
+        - name: mailpit
+          port: 8025
