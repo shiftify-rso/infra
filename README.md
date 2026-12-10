@@ -10,6 +10,25 @@ Part of [Shiftify](https://github.com/shiftify-rso/shiftify). See the [general s
 | Owns | clusters, namespaces, operators, gateway, dev realm bootstrap |
 | Spec | [SPEC.md](SPEC.md) |
 
+## Status
+Build plan Phase 0. The local part is done; the AKS part comes next.
+
+| Area | State |
+|---|---|
+| Local cluster (kind 1.36 + local registry), one-command up/down | done |
+| Tilt profiles `core` / `events` / `all`, hook for service Tiltfiles | done |
+| PostgreSQL (CloudNativePG, one cluster per database) | done |
+| Kafka KRaft (Strimzi) + Kafka Connect with Debezium PostgreSQL | done |
+| Apicurio Registry (operator, Postgres storage) | done |
+| Keycloak (operator) + realm `shiftify-dev` as code (keycloak-config-cli) | done |
+| Envoy Gateway: one host, path routes, JWT policy against Keycloak | done |
+| Mailpit, metrics-server | done |
+| Smoke test, memory measurement | done (all profiles pass; `all` uses 5.8 GiB) |
+| AKS (OpenTofu), Argo CD + Image Updater, staging/prod envs | next (Phase 0, AKS part) |
+| TLS + rate limiting at the edge (O-edge), CI for the Connect image | next |
+| RabbitMQ, KEDA | Phase 3 |
+| Observability, deny-all NetworkPolicies, Sealed Secrets, Kafka TLS/users | Phase 4 |
+
 ## Prerequisites
 Linux or WSL2 with Docker. Give Docker/WSL2 at least **8 GB** for the full platform (`all` profile; see [Memory](#memory)) — on WSL2 set `memory=` in `%UserProfile%\.wslconfig`.
 
