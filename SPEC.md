@@ -10,6 +10,7 @@
 |---|---|---|
 | O-tenant | **Plan, not built.** Namespace `shiftify-prod-<org>` per tenant (`shiftify-dev-<org>` on kind) for tenant-scoped config, Secrets, ResourceQuota and NetworkPolicy; services stay pooled in `shiftify-<env>`. Onboarding = a templated set of those objects (Helm/kustomize) applied by Argo CD. Demo tenants: two orgs in prod | Matches §1 pooled tenancy; isolation of data stays with RLS, the namespace holds what differs per tenant |
 | O-edge | **Plan, not built.** One public hostname (Azure public IP DNS label), path routing as on kind; HTTPS listener with a cert-manager + Let's Encrypt (HTTP-01) certificate; Envoy Gateway `BackendTrafficPolicy` rate limit per client IP on `/api` and `/graphql`. Not public on AKS: Mailpit UI (its route exists only in `clusters/kind`; port-forward instead) and Keycloak's admin console and master realm (block `/auth/admin` and `/auth/realms/master` at the gateway; port-forward for admin work) | A DNS label gives exactly one hostname, which is why kind also uses one host + paths. Only login, token and JWKS endpoints need to be public |
+| O-events (part) | Outbox recovery: the connector uses `snapshot.mode: when_needed` and outbox rows are kept 7 days (cleanup `CronJob`), so after a lost replication slot `scripts/cdc-reset.sh` re-sends them. Topic ownership is still open (Notes) | Keeps §12's at-least-once promise when a slot is invalidated; the cost is duplicates, which idempotent consumers already handle |
 | O-observe | Open | Out of scope for Phase 0 |
 
 ## Local platform decisions (Phase 0)
@@ -73,6 +74,7 @@ JWT validation: issuer `http://localhost/auth/realms/shiftify-dev` (the public U
 
 ## Failure behaviour
 Local only: a crashed platform pod is restarted by its operator or Deployment; data survives pod restarts (PVCs) but not `make down`. `make up` is idempotent and re-applies everything.
+If Debezium stops reading (Connect down, or a `core` run after `all`), a service DB's replication slot holds at most 512 MB of WAL (`max_slot_wal_keep_size`). Past that, Postgres invalidates the slot rather than filling the disk. `scripts/cdc-reset.sh <connector>` drops the slot and clears the connector's position. With `snapshot.mode: when_needed`, Debezium then re-reads the outbox rows retained for 7 days, so delivery stays at-least-once (general SPEC §12) and consumers deduplicate. Data and WAL share each database's volume. `max_wal_size: 256MB` bounds the checkpoint WAL, and volumes are 2 Gi on kind and at least 4 Gi on AKS.
 
 ## Config & secrets
 | Secret | Namespace | Created by | Used by |
@@ -91,6 +93,7 @@ Known differences between kind and AKS, accepted for Phase 0: no TLS on kind; No
 - Strimzi, Keycloak and Apicurio already create NetworkPolicies for their own pods. In particular, Kafka Connect's REST port only admits the Strimzi operator. The deny-all baseline comes in Phase 4.
 - Watch items:
   - The Keycloak operator (26.8) adds a reconciling `KeycloakOIDCClient` CRD; realms, roles and users still need keycloak-config-cli.
+  - Topic ownership is open. `platform/kafka` turns off broker auto-creation and says topics are declared as `KafkaTopic` resources, but the smoke connector creates `smoke.public.outbox` itself (`topic.creation.*`). Decide under O-events with the first producing service: either `KafkaTopic` resources (partitions and retention in Git) or creation by Connect.
   - Strimzi 1.x can mount connector plugins from an OCI image volume (`KafkaConnect.spec.plugins`) instead of a custom image. That is worth revisiting once ImageVolume is confirmed on AKS.
 
 ## Memory
@@ -100,9 +103,9 @@ Measured with `make mem` on 2026-12-10, WSL2 with 16 GB / 12 CPUs, idle after br
 |---|---|---|---|
 | `core` | 2.8 GiB | 2.1 GiB | 2 min 53 s |
 | `events` | 3.5 GiB | 2.8 GiB | 2 min 57 s |
-| `all` | **5.8 GiB** | 4.5 GiB | 4 min 28 s |
+| `all` | **5.7 GiB** | 4.5 GiB | 5 min 3 s |
 
-Largest pods (`all`): kube-apiserver 944 Mi (it grows with the number of CRDs), Kafka Connect 749 Mi, Keycloak 624 Mi, Kafka 532 Mi, Strimzi operator 245 Mi, Apicurio 228 Mi, Keycloak operator 210 Mi, Apicurio operator 186 Mi, Topic Operator 149 Mi; each Postgres 45–85 Mi. Idle CPU is about 1.2 cores.
+Largest pods (`all`, re-measured 2026-12-11 with the Debezium connector running): kube-apiserver 900 Mi (it grows with the number of CRDs), Kafka Connect 831 Mi (limit 1 Gi; it was OOM-killed at 768 Mi), Keycloak 646 Mi, Kafka 608 Mi, Strimzi operator 245 Mi, Apicurio 228 Mi, Keycloak operator 210 Mi, Apicurio operator 186 Mi, Topic Operator 149 Mi; each Postgres 45–85 Mi. Idle CPU is about 1.2 cores.
 
 The node total is what the machine pays. It includes the kubelet, containerd and page cache, so it is higher than the pod sum. Later phases add about 8 Spring services, the BFF and web (~3.5–4 GiB), plus RabbitMQ and observability (~1.5 GiB), for about 11–12 GiB with everything on. That fits 16 GB, but a dev normally runs a profile plus the services they work on.
 

@@ -1,8 +1,11 @@
 # Sample per-service database (decision 11: one CNPG cluster per service) with everything the
 # transactional outbox needs. This is the template a service chart copies, with smoke → <service>:
-#   Cluster <service>-db: database and owner <service> (Secret <service>-db-app), plus role debezium
+#   Cluster <service>-db: database and owner <service> (Secret <service>-db-app), role debezium created in
+#     initdb (CREATE ROLE debezium) and completed by the managed role, WAL limits, storage (prod: 4Gi)
+#   GRANT SELECT ON outbox TO debezium, in the service's migration (debezium reads nothing else)
 #   Publication debezium on table public.outbox
 #   Role/RoleBinding letting Kafka Connect read Secret <service>-db-debezium
+#   CronJob deleting outbox rows after the 7-day retention window
 #   KafkaConnector (in platform, next to Kafka Connect): envs/dev/smoke-cdc
 apiVersion: postgresql.cnpg.io/v1
 kind: Cluster
@@ -12,29 +15,43 @@ metadata:
 spec:
   instances: 1
   imageCatalogRef: {apiGroup: postgresql.cnpg.io, kind: ClusterImageCatalog, name: postgresql, major: 18}
-  storage: {size: 1Gi}
+  # Data and WAL share this volume. Prod values: 4Gi (Azure bills that disk tier as its minimum anyway).
+  storage: {size: 2Gi}
   bootstrap:
     initdb:
       database: smoke
       owner: smoke
-      # A service creates its outbox table with its own migrations (Flyway); the smoke DB has no app, so it is created here.
+      # Every service keeps CREATE ROLE debezium here, so the role exists before the service's first migration
+      # (its GRANT would otherwise race CNPG's managed-role reconcile). The role is created bare; the managed
+      # role below adds login, replication and the password. A service creates the outbox table and the GRANT
+      # in its own migrations (Flyway); the smoke DB has no app, so both happen here too.
       postInitApplicationSQL:
+        - CREATE ROLE debezium
         - >-
           CREATE TABLE public.outbox (
             id uuid PRIMARY KEY, aggregatetype text NOT NULL, aggregateid text NOT NULL,
             type text NOT NULL, payload jsonb NOT NULL, created_at timestamptz NOT NULL DEFAULT now())
+        - CREATE INDEX outbox_created_at ON public.outbox (created_at)
         - ALTER TABLE public.outbox OWNER TO smoke
+        - GRANT SELECT ON public.outbox TO debezium
   managed:
     roles:
-      # Debezium's user: logical replication + read-only access to this cluster's one database.
+      # Debezium's user: logical replication; table access only through the GRANT above.
       - name: debezium
         ensure: present
         login: true
         replication: true
-        inRoles: [pg_read_all_data]
         passwordSecret: {name: smoke-db-debezium}   # kubernetes.io/basic-auth; dev: scripts/dev-secrets.sh, prod: Sealed Secret
   postgresql:
-    parameters: {shared_buffers: 32MB, max_connections: "40"}   # wal_level=logical is the CNPG default
+    parameters:
+      shared_buffers: 32MB
+      max_connections: "40"
+      # Cap the WAL a replication slot may hold while Debezium isn't reading (Connect down, or profile core
+      # after a run of all), so the disk can't fill and stop the database. Past the cap the slot is
+      # invalidated instead; see README → Plugging in a service. wal_level=logical is the CNPG default.
+      max_slot_wal_keep_size: 512MB
+      # Postgres's own WAL between checkpoints (default 1GB) also lives on the data volume.
+      max_wal_size: 256MB
   resources:
     requests: {cpu: 50m, memory: 128Mi}
     limits: {memory: 256Mi}
@@ -79,3 +96,36 @@ subjects:
   - kind: ServiceAccount
     name: connect-connect
     namespace: platform
+---
+# Outbox retention: rows stay 7 days so Debezium can re-read them after losing its position
+# (snapshot.mode when_needed, envs/dev/smoke-cdc), then this job deletes them. The connector skips deletes.
+apiVersion: batch/v1
+kind: CronJob
+metadata:
+  name: smoke-db-outbox-cleanup
+  namespace: shiftify-dev
+spec:
+  schedule: "17 3 * * *"
+  concurrencyPolicy: Forbid
+  successfulJobsHistoryLimit: 1
+  failedJobsHistoryLimit: 1
+  jobTemplate:
+    spec:
+      backoffLimit: 3
+      ttlSecondsAfterFinished: 86400
+      template:
+        spec:
+          restartPolicy: OnFailure
+          securityContext: {runAsNonRoot: true, runAsUser: 26, seccompProfile: {type: RuntimeDefault}}
+          containers:
+            - name: cleanup
+              image: ghcr.io/cloudnative-pg/postgresql:18.7-minimal-trixie   # same as platform/postgres catalog
+              command: [psql, "$(DATABASE_URI)", -v, ON_ERROR_STOP=1, -c,
+                        "DELETE FROM outbox WHERE created_at < now() - interval '7 days'"]
+              env:
+                - name: DATABASE_URI
+                  valueFrom: {secretKeyRef: {name: smoke-db-app, key: uri}}
+              securityContext: {allowPrivilegeEscalation: false, readOnlyRootFilesystem: true, capabilities: {drop: [ALL]}}
+              resources:
+                requests: {cpu: 10m, memory: 32Mi}
+                limits: {memory: 64Mi}
