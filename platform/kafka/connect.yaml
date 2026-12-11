@@ -26,6 +26,8 @@ spec:
     # Lets connector configs reference Secrets: ${secrets:<namespace>/<secret>:<key>}
     config.providers: secrets
     config.providers.secrets.class: io.strimzi.kafka.KubernetesSecretConfigProvider
+  # Strimzi gives the heap 75% of the limit (STRIMZI_DYNAMIC_HEAP_PERCENTAGE). At 768Mi the remaining ~190Mi
+  # was too little for metaspace + threads once a Debezium task ran (OOMKilled), so 1Gi: 768Mi heap, ~256Mi other.
   resources:
-    requests: {cpu: 100m, memory: 768Mi}
-    limits: {memory: 768Mi}
+    requests: {cpu: 100m, memory: 1Gi}
+    limits: {memory: 1Gi}

@@ -1,6 +1,7 @@
 # Sample per-service database (decision 11: one CNPG cluster per service) with everything the
 # transactional outbox needs. This is the template a service chart copies, with smoke → <service>:
 #   Cluster <service>-db: database and owner <service> (Secret <service>-db-app), plus role debezium
+#   GRANT SELECT ON outbox TO debezium, in the service's migration (debezium reads nothing else)
 #   Publication debezium on table public.outbox
 #   Role/RoleBinding letting Kafka Connect read Secret <service>-db-debezium
 #   KafkaConnector (in platform, next to Kafka Connect): envs/dev/smoke-cdc
@@ -17,24 +18,33 @@ spec:
     initdb:
       database: smoke
       owner: smoke
-      # A service creates its outbox table with its own migrations (Flyway); the smoke DB has no app, so it is created here.
+      # A service creates its outbox table and grants Debezium SELECT on it in its own migrations (Flyway);
+      # the smoke DB has no app, so both happen here. The role is created bare and the managed role below
+      # then adds login, replication and the password.
       postInitApplicationSQL:
+        - CREATE ROLE debezium
         - >-
           CREATE TABLE public.outbox (
             id uuid PRIMARY KEY, aggregatetype text NOT NULL, aggregateid text NOT NULL,
             type text NOT NULL, payload jsonb NOT NULL, created_at timestamptz NOT NULL DEFAULT now())
         - ALTER TABLE public.outbox OWNER TO smoke
+        - GRANT SELECT ON public.outbox TO debezium
   managed:
     roles:
-      # Debezium's user: logical replication + read-only access to this cluster's one database.
+      # Debezium's user: logical replication; table access only through the GRANT above.
       - name: debezium
         ensure: present
         login: true
         replication: true
-        inRoles: [pg_read_all_data]
         passwordSecret: {name: smoke-db-debezium}   # kubernetes.io/basic-auth; dev: scripts/dev-secrets.sh, prod: Sealed Secret
   postgresql:
-    parameters: {shared_buffers: 32MB, max_connections: "40"}   # wal_level=logical is the CNPG default
+    parameters:
+      shared_buffers: 32MB
+      max_connections: "40"
+      # Cap the WAL a replication slot may hold while Debezium isn't reading (Connect down, or profile core
+      # after a run of all), so the 1Gi disk can't fill and stop the database. Past the cap the slot is
+      # invalidated instead; see README → Plugging in a service. wal_level=logical is the CNPG default.
+      max_slot_wal_keep_size: 512MB
   resources:
     requests: {cpu: 50m, memory: 128Mi}
     limits: {memory: 256Mi}

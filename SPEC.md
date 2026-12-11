@@ -73,6 +73,7 @@ JWT validation: issuer `http://localhost/auth/realms/shiftify-dev` (the public U
 
 ## Failure behaviour
 Local only: a crashed platform pod is restarted by its operator or Deployment; data survives pod restarts (PVCs) but not `make down`. `make up` is idempotent and re-applies everything.
+If Debezium stops reading (Connect down, or a `core` run after `all`), a service DB's replication slot holds at most 512 MB of WAL (`max_slot_wal_keep_size`). Past that, Postgres invalidates the slot rather than filling the disk, and the connector must be re-created (README → Plugging in a service).
 
 ## Config & secrets
 | Secret | Namespace | Created by | Used by |
@@ -91,6 +92,7 @@ Known differences between kind and AKS, accepted for Phase 0: no TLS on kind; No
 - Strimzi, Keycloak and Apicurio already create NetworkPolicies for their own pods. In particular, Kafka Connect's REST port only admits the Strimzi operator. The deny-all baseline comes in Phase 4.
 - Watch items:
   - The Keycloak operator (26.8) adds a reconciling `KeycloakOIDCClient` CRD; realms, roles and users still need keycloak-config-cli.
+  - Topic ownership is open. `platform/kafka` turns off broker auto-creation and says topics are declared as `KafkaTopic` resources, but the smoke connector creates `smoke.public.outbox` itself (`topic.creation.*`). Decide under O-events with the first producing service: either `KafkaTopic` resources (partitions and retention in Git) or creation by Connect.
   - Strimzi 1.x can mount connector plugins from an OCI image volume (`KafkaConnect.spec.plugins`) instead of a custom image. That is worth revisiting once ImageVolume is confirmed on AKS.
 
 ## Memory
@@ -100,9 +102,9 @@ Measured with `make mem` on 2026-12-10, WSL2 with 16 GB / 12 CPUs, idle after br
 |---|---|---|---|
 | `core` | 2.8 GiB | 2.1 GiB | 2 min 53 s |
 | `events` | 3.5 GiB | 2.8 GiB | 2 min 57 s |
-| `all` | **5.8 GiB** | 4.5 GiB | 4 min 28 s |
+| `all` | **5.7 GiB** | 4.5 GiB | 5 min 3 s |
 
-Largest pods (`all`): kube-apiserver 944 Mi (it grows with the number of CRDs), Kafka Connect 749 Mi, Keycloak 624 Mi, Kafka 532 Mi, Strimzi operator 245 Mi, Apicurio 228 Mi, Keycloak operator 210 Mi, Apicurio operator 186 Mi, Topic Operator 149 Mi; each Postgres 45–85 Mi. Idle CPU is about 1.2 cores.
+Largest pods (`all`, re-measured 2026-12-11 with the Debezium connector running): kube-apiserver 900 Mi (it grows with the number of CRDs), Kafka Connect 831 Mi (limit 1 Gi; it was OOM-killed at 768 Mi), Keycloak 646 Mi, Kafka 608 Mi, Strimzi operator 245 Mi, Apicurio 228 Mi, Keycloak operator 210 Mi, Apicurio operator 186 Mi, Topic Operator 149 Mi; each Postgres 45–85 Mi. Idle CPU is about 1.2 cores.
 
 The node total is what the machine pays. It includes the kubelet, containerd and page cache, so it is higher than the pod sum. Later phases add about 8 Spring services, the BFF and web (~3.5–4 GiB), plus RabbitMQ and observability (~1.5 GiB), for about 11–12 GiB with everything on. That fits 16 GB, but a dev normally runs a profile plus the services they work on.
 

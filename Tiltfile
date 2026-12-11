@@ -121,9 +121,10 @@ if enabled('postgres'):
         chart('cloudnative-pg', V['CNPG_CHART_VERSION'], repo='https://cloudnative-pg.github.io/charts'),
         name='cnpg', namespace='cnpg-system', values=['platform/cnpg/values.yaml']),
         'postgres', deps=['namespaces'])
-    deploy('postgres-images', kustomize('platform/postgres'), 'postgres', deps=['cnpg-operator'])
+    wait_for('cnpg-webhook', 'scripts/wait-cnpg-webhook.sh', 'postgres', ['cnpg-operator'])
+    deploy('postgres-images', kustomize('platform/postgres'), 'postgres', deps=['cnpg-webhook'])
 
-PG = ['cnpg-operator', 'postgres-images']
+PG = ['cnpg-operator', 'cnpg-webhook', 'postgres-images']
 
 # --- identity (Keycloak) -----------------------------------------------------
 if enabled('identity'):
