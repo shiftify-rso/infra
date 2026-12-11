@@ -20,11 +20,12 @@ clients:
     publicClient: true
     standardFlowEnabled: true
     directAccessGrantsEnabled: false
-    redirectUris: ["http://localhost/*"]
-    webOrigins: ["http://localhost"]
+    # http://localhost: web served through the gateway; http://localhost:5173: web's Vite dev server (npm run dev).
+    redirectUris: ["http://localhost/*", "http://localhost:5173/*"]
+    webOrigins: ["http://localhost", "http://localhost:5173"]
     attributes:
       pkce.code.challenge.method: S256
-      post.logout.redirect.uris: "http://localhost/*"
+      post.logout.redirect.uris: "http://localhost/*##http://localhost:5173/*"
   # Dev-only CLI client: password grant for the smoke test and curl. Never in staging/prod realms.
   - clientId: dev-cli
     name: Dev CLI (smoke test)

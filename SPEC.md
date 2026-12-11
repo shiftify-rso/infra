@@ -61,7 +61,7 @@ Routes attach to the Gateway only from namespaces labelled `shiftify.io/gateway-
 JWT validation: issuer `http://localhost/auth/realms/shiftify-dev` (the public URL in the token), keys fetched in-cluster from Keycloak's JWKS endpoint. Audience checks are left to O-auth.
 
 ## Owned data
-- Realm bootstrap (`envs/<env>/realm/*.yaml`): realm, roles `admin`/`manager`/`employee`, clients `web` (public, PKCE) and `dev-cli` (dev only, password grant), users `admin` and `test` (dev only). Real users are created by `auth` at runtime.
+- Realm bootstrap (`envs/<env>/realm/*.yaml`): realm, roles `admin`/`manager`/`employee`, clients `web` (public, PKCE; redirects to `http://localhost` and, for web's Vite dev server, `http://localhost:5173`) and `dev-cli` (dev only, password grant), users `admin` and `test` (dev only). Real users are created by `auth` at runtime.
 - The PostgreSQL image catalog (`ClusterImageCatalog postgresql`, PG 18).
 
 ## Dependencies
