@@ -26,7 +26,12 @@ spec:
     # The slot survives connector deletion and then retains WAL: drop it when removing a connector.
     slot.name: debezium_smoke
     table.include.list: public.outbox
-    snapshot.mode: no_data
+    # when_needed: stream normally; if the saved position is gone (no offsets, or slot invalidated and re-created),
+    # first re-read the outbox rows still retained (7 days). Consumers see duplicates; they are idempotent (SPEC §12).
+    snapshot.mode: when_needed
+    # Retention cleanup deletes rows; those deletes are not events.
+    skipped.operations: d,t
+    tombstones.on.delete: false
     topic.creation.default.replication.factor: -1
     topic.creation.default.partitions: 1
     key.converter: org.apache.kafka.connect.json.JsonConverter

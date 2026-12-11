@@ -71,11 +71,12 @@ def deploy(name, rendered, group, deps=[], main=None, names={}):
     non-workload object (CRDs, RBAC, Services, ...). Any other workload becomes its own resource
     (renamed via `names`) that starts after `name`."""
     k8s_yaml(rendered)
-    workloads, objects = [], []
+    workloads, objects, kinds = [], [], {}
     for o in decode_yaml_stream(rendered):
         md = o['metadata']
         if o['kind'] in WORKLOAD_KINDS:
             workloads.append(md['name'])
+            kinds[md['name']] = o['kind']
         elif o['kind'] == 'Service':
             pass  # Tilt attaches a Service to the workload it selects
         else:
@@ -91,7 +92,10 @@ def deploy(name, rendered, group, deps=[], main=None, names={}):
     k8s_resource(workload=main, new_name=name, objects=objects, labels=[group], resource_deps=deps)
     for w in workloads:
         if w != main:
-            k8s_resource(workload=w, new_name=names.get(w, w), labels=[group], resource_deps=deps + [name])
+            # A CronJob has no pods until its schedule fires, so don't wait for them.
+            ready = 'ignore' if kinds[w] == 'CronJob' else 'wait'
+            k8s_resource(workload=w, new_name=names.get(w, w), labels=[group], resource_deps=deps + [name],
+                         pod_readiness=ready)
 
 def only(rendered, kinds):
     return encode_yaml_stream([o for o in decode_yaml_stream(rendered) if o['kind'] in kinds])
@@ -153,7 +157,7 @@ if enabled('mail'):
 
 # --- dev environment extras ----------------------------------------------------
 if enabled('dev'):
-    deploy('smoke-db', kustomize('envs/dev/smoke-db'), 'dev', deps=PG + ['dev-secrets'])
+    deploy('smoke-db', kustomize('envs/dev/smoke-db'), 'dev', deps=PG + ['dev-secrets'], main='smoke-db')
 
 # --- events (Kafka, Connect, Apicurio) -------------------------------------------
 if enabled('events'):

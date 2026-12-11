@@ -10,6 +10,7 @@
 |---|---|---|
 | O-tenant | **Plan, not built.** Namespace `shiftify-prod-<org>` per tenant (`shiftify-dev-<org>` on kind) for tenant-scoped config, Secrets, ResourceQuota and NetworkPolicy; services stay pooled in `shiftify-<env>`. Onboarding = a templated set of those objects (Helm/kustomize) applied by Argo CD. Demo tenants: two orgs in prod | Matches §1 pooled tenancy; isolation of data stays with RLS, the namespace holds what differs per tenant |
 | O-edge | **Plan, not built.** One public hostname (Azure public IP DNS label), path routing as on kind; HTTPS listener with a cert-manager + Let's Encrypt (HTTP-01) certificate; Envoy Gateway `BackendTrafficPolicy` rate limit per client IP on `/api` and `/graphql`. Not public on AKS: Mailpit UI (its route exists only in `clusters/kind`; port-forward instead) and Keycloak's admin console and master realm (block `/auth/admin` and `/auth/realms/master` at the gateway; port-forward for admin work) | A DNS label gives exactly one hostname, which is why kind also uses one host + paths. Only login, token and JWKS endpoints need to be public |
+| O-events (part) | Outbox recovery: the connector uses `snapshot.mode: when_needed` and outbox rows are kept 7 days (cleanup `CronJob`), so after a lost replication slot `scripts/cdc-reset.sh` re-sends them. Topic ownership is still open (Notes) | Keeps §12's at-least-once promise when a slot is invalidated; the cost is duplicates, which idempotent consumers already handle |
 | O-observe | Open | Out of scope for Phase 0 |
 
 ## Local platform decisions (Phase 0)
@@ -73,7 +74,7 @@ JWT validation: issuer `http://localhost/auth/realms/shiftify-dev` (the public U
 
 ## Failure behaviour
 Local only: a crashed platform pod is restarted by its operator or Deployment; data survives pod restarts (PVCs) but not `make down`. `make up` is idempotent and re-applies everything.
-If Debezium stops reading (Connect down, or a `core` run after `all`), a service DB's replication slot holds at most 512 MB of WAL (`max_slot_wal_keep_size`). Past that, Postgres invalidates the slot rather than filling the disk, and the connector must be re-created (README → Plugging in a service).
+If Debezium stops reading (Connect down, or a `core` run after `all`), a service DB's replication slot holds at most 512 MB of WAL (`max_slot_wal_keep_size`). Past that, Postgres invalidates the slot rather than filling the disk. `scripts/cdc-reset.sh <connector>` drops the slot and clears the connector's position. With `snapshot.mode: when_needed`, Debezium then re-reads the outbox rows retained for 7 days, so delivery stays at-least-once (general SPEC §12) and consumers deduplicate. Data and WAL share each database's volume. `max_wal_size: 256MB` bounds the checkpoint WAL, and volumes are 2 Gi on kind and at least 4 Gi on AKS.
 
 ## Config & secrets
 | Secret | Namespace | Created by | Used by |

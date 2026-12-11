@@ -73,12 +73,15 @@ The service Tiltfile is found at `../services/<name>/Tiltfile` (`../bff`, `../we
 - deploy into namespace `shiftify-dev`, label its resources with the service name;
 - its own database is a CNPG `Cluster` named `<service>-db` (copy [`envs/dev/smoke-db`](envs/dev/smoke-db/smoke-db.yaml)); credentials appear in Secret `<service>-db-app`;
 - if it publishes events (transactional outbox), also copy the rest of that template:
-  - the `debezium` managed role, `max_slot_wal_keep_size` and the `Publication` on `public.outbox`;
-  - `GRANT SELECT ON outbox TO debezium` in the service's own migration, right after it creates the table (Debezium may read nothing else);
+  - `CREATE ROLE debezium` in `initdb.postInitApplicationSQL`, plus the `debezium` managed role. The role then exists before the first migration;
+  - the WAL limits (`max_slot_wal_keep_size`, `max_wal_size`), 2 Gi storage on kind and **4 Gi in `values-prod.yaml`**;
+  - the `Publication` on `public.outbox`;
+  - in the service's own migration, right after it creates the table: `GRANT SELECT ON outbox TO debezium` (Debezium may read nothing else) and an index on `created_at`;
+  - the outbox cleanup `CronJob`: rows are kept **7 days** then deleted, so they can be re-read after a lost position. Don't delete rows right after publishing;
   - the Role/RoleBinding that lets Kafka Connect read `<service>-db-debezium`;
-  - a `KafkaConnector` in namespace `platform` like [`envs/dev/smoke-cdc`](envs/dev/smoke-cdc/connector.yaml).
+  - a `KafkaConnector` in namespace `platform` like [`envs/dev/smoke-cdc`](envs/dev/smoke-cdc/connector.yaml), with `snapshot.mode: when_needed`.
 
-  When removing a connector, drop its replication slot. If Debezium stops reading for longer than 512 MB of WAL, Postgres invalidates the slot to protect the disk and the connector fails. To recover, drop the slot and re-create the connector. Events written in the gap are only re-sent if the connector's `snapshot.mode` re-reads the outbox table;
+  If Debezium stops reading for longer than 512 MB of WAL, Postgres invalidates the slot to protect the disk and the connector fails. Run `scripts/cdc-reset.sh <connector>`. It stops the connector, drops the slot, clears the saved position and restarts it. Debezium then re-sends the retained outbox rows: nothing from the last 7 days is lost, and consumers see duplicates, which they handle idempotently (SPEC §12). When removing a connector for good, drop its slot;
 - validate JWTs with **both** `spring.security.oauth2.resourceserver.jwt.jwk-set-uri: http://keycloak-service.platform.svc:8080/auth/realms/shiftify-dev/protocol/openid-connect/certs` and `issuer-uri: http://localhost/auth/realms/shiftify-dev`. Never use `issuer-uri` alone: inside a pod `localhost` is the pod itself, so OIDC discovery fails at startup. With both set, Spring fetches keys from the internal URL and uses `issuer-uri` only to check the `iss` claim. The same applies to web's server side;
 - depend on platform resources by name: `cnpg-operator`, `postgres-images`, `dev-secrets`, `keycloak`, `realm-shiftify-dev`, `kafka`, `kafka-connect`, `apicurio`, `gateway` (Kafka ones need the `events` profile);
 - expose HTTP through an `HTTPRoute` on Gateway `platform/shiftify` with a JWT `SecurityPolicy` like [`envs/dev/echo`](envs/dev/echo).
