@@ -55,6 +55,8 @@ k8s_kind('^Kafka$', api_version='kafka.strimzi.io/v1', pod_readiness='wait')
 k8s_kind('^KafkaConnect$', api_version='kafka.strimzi.io/v1', image_json_path='{.spec.image}', pod_readiness='wait')
 k8s_kind('^ApicurioRegistry3$', api_version='registry.apicur.io/v1', pod_readiness='wait')
 
+load('./tilt/service_db.Tiltfile', 'service_db')
+
 WORKLOAD_KINDS = ['Deployment', 'StatefulSet', 'DaemonSet', 'ReplicaSet', 'Job', 'CronJob', 'Pod',
                   'Cluster', 'Keycloak', 'Kafka', 'KafkaConnect', 'ApicurioRegistry3']
 
@@ -127,15 +129,18 @@ if enabled('postgres'):
         'postgres', deps=['namespaces'])
     wait_for('cnpg-webhook', 'scripts/wait-cnpg-webhook.sh', 'postgres', ['cnpg-operator'])
     deploy('postgres-images', kustomize('platform/postgres'), 'postgres', deps=['cnpg-webhook'])
-
-PG = ['cnpg-operator', 'cnpg-webhook', 'postgres-images']
+    PG = ['cnpg-operator', 'cnpg-webhook', 'postgres-images']
+    # The two shared servers (SPEC decision 11). platform-db's password Job runs before the server is created.
+    pdb = kustomize('platform/platform-db')
+    cnpg = ['Cluster', 'DatabaseRole']
+    deploy('platform-db-credentials', without(pdb, cnpg), 'postgres', deps=['namespaces'])
+    deploy('platform-db', only(pdb, cnpg), 'postgres', deps=PG + ['platform-db-credentials'])
+    deploy('services-db', kustomize('envs/dev/services-db'), 'postgres', deps=PG)
 
 # --- identity (Keycloak) -----------------------------------------------------
 if enabled('identity'):
     deploy('keycloak-operator', kustomize('platform/keycloak-operator'), 'identity', deps=['namespaces'])
-    kc = kustomize('clusters/kind/keycloak')
-    deploy('keycloak-db', only(kc, ['Cluster']), 'identity', deps=PG)
-    deploy('keycloak', without(kc, ['Cluster']), 'identity', deps=['keycloak-operator', 'keycloak-db'])
+    deploy('keycloak', kustomize('clusters/kind/keycloak'), 'identity', deps=['keycloak-operator', 'platform-db'])
     deploy('realm-shiftify-dev', kustomize('envs/dev/realm'), 'identity', deps=['keycloak', 'dev-secrets'])
 
 # --- edge (Envoy Gateway) ----------------------------------------------------
@@ -156,8 +161,13 @@ if enabled('mail'):
     deploy('mailpit', kustomize('platform/mailpit'), 'mail', deps=['namespaces'])
 
 # --- dev environment extras ----------------------------------------------------
+# Two databases from the service template (charts/service-db), without an app: they test the template itself,
+# the separation between databases, and (with events) outbox → Debezium → Kafka.
 if enabled('dev'):
-    deploy('smoke-db', kustomize('envs/dev/smoke-db'), 'dev', deps=PG + ['dev-secrets'], main='smoke-db')
+    for s in ['smoke', 'smoke2']:
+        service_db(s, helm('charts/service-db', name=s, namespace='shiftify-dev',
+                           set=['service=' + s, 'migrationJob=true']),
+                   label='dev', events=enabled('events'))
 
 # --- events (Kafka, Connect, Apicurio) -------------------------------------------
 if enabled('events'):
@@ -172,17 +182,12 @@ if enabled('events'):
     deploy('kafka-connect', encode_yaml_stream([o for o in kafka if o['kind'] == 'KafkaConnect']), 'events',
            deps=['kafka'])
     deploy('apicurio-operator', kustomize('platform/apicurio-operator'), 'events', deps=['namespaces'])
-    ap = kustomize('platform/apicurio')
-    deploy('apicurio-db', only(ap, ['Cluster']), 'events', deps=PG)
-    deploy('apicurio', without(ap, ['Cluster']), 'events', deps=['apicurio-operator', 'apicurio-db'])
-
-# Outbox → Debezium → Kafka for the smoke DB: needs both the dev and events groups (profile all).
-if enabled('events') and enabled('dev'):
-    deploy('smoke-cdc', kustomize('envs/dev/smoke-cdc'), 'events', deps=['kafka-connect', 'smoke-db'])
+    deploy('apicurio', kustomize('platform/apicurio'), 'events', deps=['apicurio-operator', 'platform-db'])
 
 # --- services (each repo brings its own Tiltfile) -----------------------------------
 # Contract for a service Tiltfile: deploy into namespace shiftify-dev, label resources with the
-# service name, depend on platform resources by the names above (e.g. 'keycloak', 'kafka', 'cnpg-operator').
+# service name, depend on platform resources by the names above (e.g. 'keycloak', 'kafka', 'services-db').
+# Its database objects go through service_db() from tilt/service_db.Tiltfile.
 SERVICE_DIRS = {
     'staff': 'services/staff', 'auth': 'services/auth', 'notification': 'services/notification',
     'schedule': 'services/schedule', 'rules': 'services/rules', 'availability': 'services/availability',

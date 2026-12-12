@@ -1,0 +1,20 @@
+# A service copies templates/ into its own chart and sets these values.
+service: ""            # service name, e.g. staff: names the database, its users, Secrets, slot and connector
+
+server: services-db    # shared CNPG cluster, in the release namespace
+connections:
+  # All pods of the service together, with Hikari maximum-pool-size 5 per pod. A rolling update of 2 replicas
+  # runs 3 pods (15), which leaves 5 for the cleanup job or a fourth pod. Scaling past 3 replicas: raise this
+  # and check max_connections in platform/services-db.
+  owner: 20
+  debezium: 4
+
+events: true           # false: the service publishes no events (no Debezium user, publication, connector)
+outboxRetention: 7 days
+
+images:
+  curl: curlimages/curl:8.23.0
+  postgres: ghcr.io/cloudnative-pg/postgresql:18.7-minimal-trixie   # same as platform/postgres
+
+# Infra's smoke services only: they have no app, so a Job runs files/*.sql. Real services use Flyway.
+migrationJob: false

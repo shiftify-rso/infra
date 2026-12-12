@@ -10,7 +10,8 @@
 |---|---|---|
 | O-tenant | **Plan, not built.** Namespace `shiftify-prod-<org>` per tenant (`shiftify-dev-<org>` on kind) for tenant-scoped config, Secrets, ResourceQuota and NetworkPolicy; services stay pooled in `shiftify-<env>`. Onboarding = a templated set of those objects (Helm/kustomize) applied by Argo CD. Demo tenants: two orgs in prod | Matches §1 pooled tenancy; isolation of data stays with RLS, the namespace holds what differs per tenant |
 | O-edge | **Plan, not built.** One public hostname (Azure public IP DNS label), path routing as on kind; HTTPS listener with a cert-manager + Let's Encrypt (HTTP-01) certificate; Envoy Gateway `BackendTrafficPolicy` rate limit per client IP on `/api` and `/graphql`. Not public on AKS: Mailpit UI (its route exists only in `clusters/kind`; port-forward instead) and Keycloak's admin console and master realm (block `/auth/admin` and `/auth/realms/master` at the gateway; port-forward for admin work) | A DNS label gives exactly one hostname, which is why kind also uses one host + paths. Only login, token and JWKS endpoints need to be public |
-| O-events (part) | Outbox recovery: the connector uses `snapshot.mode: when_needed` and outbox rows are kept 7 days (cleanup `CronJob`), so after a lost replication slot `scripts/cdc-reset.sh` re-sends them. Topic ownership is still open (Notes) | Keeps §12's at-least-once promise when a slot is invalidated; the cost is duplicates, which idempotent consumers already handle |
+| O-events (part) | Outbox recovery: the connector uses `snapshot.mode: when_needed` and outbox rows are kept 7 days (cleanup `CronJob`), so after a lost replication slot `scripts/cdc-reset.sh` re-sends them. | Keeps §12's at-least-once promise when a slot is invalidated; the cost is duplicates, which idempotent consumers already handle |
+| O-events (topics) | Each service declares its topics as `KafkaTopic` resources in its own chart (namespace `platform`), named `<service>.<entity>.v1`, e.g. `staff.employee.v1`. Only infra's smoke services let Connect create theirs (`<service>.public.outbox`) | Partitions and retention are in Git, and a new service needs no infra PR (same idea as decision 13) |
 | O-observe | Open | Out of scope for Phase 0 |
 
 ## Local platform decisions (Phase 0)
@@ -26,8 +27,10 @@
 | 8 | Profiles `core`, `events`, `all`; every JVM container has a memory limit and sizes its heap as a percentage of it (`MaxRAMPercentage`, or the operator's own percentage), never `-Xmx` | Devs start only what they need; heaps follow limits |
 | 9 | Kafka Connect image = `platform/kafka-connect-image/Dockerfile` (Strimzi Kafka image + Debezium PostgreSQL plugin, checksum-pinned). Tilt builds it locally; CI builds it to GHCR for AKS | Same image everywhere, through the normal image pipeline (scan, SBOM, sign) |
 | 10 | Apicurio Registry via its operator (`ApicurioRegistry3`), storage in PostgreSQL | Declarative like the rest of the platform; SQL is the storage Apicurio recommends for production |
-| 11 | One CNPG cluster per database user: `keycloak-db`, `apicurio-db`, and one per service (`<service>-db`, declared in the service's own chart; `smoke-db` is the template). The same on kind and AKS | Strongest isolation (R3); a service owns its database end to end. With staging dropped, AKS has about 10 Postgres clusters. Cost: one Postgres pod each, and on AKS one Azure disk each: the AKS node size must allow about **11 attached data disks** (10 Postgres + Kafka). Check the VM size's max data disks when the AKS step picks one |
+| 11 | Two shared CNPG servers, the same on kind and AKS: `services-db` (namespace `shiftify-<env>`, one database and owner user per service) and `platform-db` (namespace `platform`, Keycloak and Apicurio). Replaces one server per service | The Azure student quota gives 2 nodes with 4 data disks each (→ Disk budget). Services stay separated by database, user and `REVOKE CONNECT` (R3); they share the server's memory, WAL and restarts |
 | 12 | Kubernetes **1.36** on kind; AKS uses the same minor | Middle of the AKS-supported range in Dec 2026 |
+| 13 | A service declares its own users, database, publication, connector and outbox cleanup in its Helm chart, copied from `charts/service-db` | A new service needs no infra PR. Moving to one shared chart later needs no data migration |
+| 14 | Database passwords are generated in the cluster by a Job per service (and one for `platform-db`), and are **never in Git**, not even sealed. The Job may create Secrets and read only its own two; it never changes an existing one or prints a password | Same on kind and AKS; a rebuilt cluster gets new passwords, with no infra PR per service and no sealing key to restore. Sealed Secrets (§12) stay for values that come from outside, e.g. the holidays API key |
 
 ## Environments
 | Environment | Cluster | Namespace | Hostname | Realm |
@@ -35,7 +38,7 @@
 | dev | kind (`kind-shiftify`), one per developer | `shiftify-dev` | `http://localhost` | `shiftify-dev` |
 | prod | AKS (later) | `shiftify-prod` | AKS DNS label (O-edge) | `shiftify-prod` |
 
-One environment per cluster, with the same platform layout on both (§12): operators, Kafka and Keycloak in their namespaces, one database per service, one realm. Service charts have `values-dev.yaml` and `values-prod.yaml` only. Argo CD Image Updater deploys every new `main` image to prod; a freeze before grading is a PR here that pins image digests and pauses Image Updater (`envs/prod`).
+One environment per cluster, with the same platform layout on both (§12): operators, Kafka and Keycloak in their namespaces, one database per service on a shared server, one realm. Service charts have `values-dev.yaml` and `values-prod.yaml` only. Argo CD Image Updater deploys every new `main` image to prod; a freeze before grading is a PR here that pins image digests and pauses Image Updater (`envs/prod`).
 
 ## Namespaces
 | Namespace | Contents |
@@ -44,8 +47,8 @@ One environment per cluster, with the same platform layout on both (§12): opera
 | `strimzi-system` | Strimzi cluster operator (watches all namespaces) |
 | `apicurio-system` | Apicurio Registry operator (watches `platform`) |
 | `envoy-gateway-system` | Envoy Gateway controller and the Envoy proxy pods |
-| `platform` | Gateway `shiftify`; Kafka `kafka` (KRaft, Topic Operator); KafkaConnect `connect`; Apicurio `apicurio` + `apicurio-db`; Keycloak operator, `keycloak` + `keycloak-db`; Mailpit; realm Jobs |
-| `shiftify-<env>` | Services and their `<service>-db` clusters; dev also has `echo` and `smoke-db` |
+| `platform` | Gateway `shiftify`; Kafka `kafka` (KRaft, Topic Operator); KafkaConnect `connect`; `platform-db`; Apicurio `apicurio`; Keycloak operator, `keycloak`; Mailpit; realm Jobs |
+| `shiftify-<env>` | Services and `services-db`; dev also has `echo` and the template's test services `smoke` and `smoke2` (databases only) |
 | `kube-system` | metrics-server (kind only; AKS has it built in) |
 
 Routes attach to the Gateway only from namespaces labelled `shiftify.io/gateway-routes: "true"`.
@@ -62,6 +65,7 @@ JWT validation: issuer `http://localhost/auth/realms/shiftify-dev` (the public U
 
 ## Owned data
 - Realm bootstrap (`envs/<env>/realm/*.yaml`): realm, roles `admin`/`manager`/`employee`, clients `web` (public, PKCE; redirects to `http://localhost` and, for web's Vite dev server, `http://localhost:5173`) and `dev-cli` (dev only, password grant), users `admin` and `test` (dev only). Real users are created by `auth` at runtime.
+- The database servers `services-db` and `platform-db`. Their databases belong to the services, Keycloak and Apicurio.
 - The PostgreSQL image catalog (`ClusterImageCatalog postgresql`, PG 18).
 
 ## Dependencies
@@ -74,17 +78,48 @@ JWT validation: issuer `http://localhost/auth/realms/shiftify-dev` (the public U
 
 ## Failure behaviour
 Local only: a crashed platform pod is restarted by its operator or Deployment; data survives pod restarts (PVCs) but not `make down`. `make up` is idempotent and re-applies everything.
-If Debezium stops reading (Connect down, or a `core` run after `all`), a service DB's replication slot holds at most 512 MB of WAL (`max_slot_wal_keep_size`). Past that, Postgres invalidates the slot rather than filling the disk. `scripts/cdc-reset.sh <connector>` drops the slot and clears the connector's position. With `snapshot.mode: when_needed`, Debezium then re-reads the outbox rows retained for 7 days, so delivery stays at-least-once (general SPEC §12) and consumers deduplicate. Data and WAL share each database's volume. `max_wal_size: 256MB` bounds the checkpoint WAL, and volumes are 2 Gi on kind and at least 4 Gi on AKS.
+
+**Shared WAL.** All databases on `services-db` write to one WAL, and each service's replication slot keeps that WAL until its connector confirms it.
+- **Idle service:** without events its slot would fall behind while others write. Each connector's heartbeat (`pg_logical_emit_message` every 10 s) moves it forward.
+- **Connector not running** (Connect down, or a `core` run after `all`): its slot holds at most 3 GB (`max_slot_wal_keep_size`), counting every service's writes. Past that Postgres invalidates the slot instead of filling the disk for everyone.
+- **Lost slot:** Connect still reports the connector as `RUNNING`, but events stop. `make smoke` checks the slots; Phase 4 needs an alert on `pg_replication_slots.wal_status = 'lost'`.
+- **Recovery:** `scripts/cdc-reset.sh <service>-outbox` drops the slot and clears the connector's position. With `snapshot.mode: when_needed`, Debezium re-reads the outbox rows retained for 7 days, so delivery stays at-least-once (general SPEC §12) and consumers deduplicate.
 
 ## Config & secrets
 | Secret | Namespace | Created by | Used by |
 |---|---|---|---|
 | `keycloak-initial-admin` | platform | Keycloak operator | realm Job (admin API) |
-| `keycloak-db-app`, `apicurio-db-app`, `<service>-db-app` | platform / `shiftify-<env>` | CNPG | Keycloak, Apicurio, services |
+| `keycloak-db-app`, `apicurio-db-app` | platform | Job `platform-db-credentials` | CNPG, Keycloak, Apicurio |
 | `realm-shiftify-dev-users` | platform | `scripts/dev-secrets.sh` | realm Job (user passwords), smoke test |
-| `<service>-db-debezium` (basic-auth) | `shiftify-<env>` | dev: `scripts/dev-secrets.sh` (`smoke-db-debezium`); prod: Sealed Secret | CNPG managed role `debezium`, Kafka Connect (via RBAC) |
+| `<service>-db-app`, `<service>-db-debezium` | `shiftify-<env>` | Job `<service>-db-credentials` in the service's chart | CNPG and the service; CNPG and Kafka Connect (via RBAC) |
 
 Per-cluster differences live in `clusters/<cluster>/` (kind: NodePort gateway, Keycloak hostname, metrics-server); per-environment objects in `envs/<env>/`. All versions are pinned (README → Versions).
+
+## Database access
+| User | Rights |
+|---|---|
+| `<service>` | owns its database. No superuser, createrole, createdb, bypassrls or replication |
+| `<service>_debezium` | replication, `SELECT` on `outbox` only |
+| CNPG's metrics exporter | connects only to the empty default databases `app` and `postgres` |
+| everyone else | can't connect: `CONNECT` is revoked from `PUBLIC` on every database. Services do it in their first migration; infra does it for `platform-db` and for the default databases of both servers |
+
+**Tenant isolation (R10):** services connect as the table owner, and Postgres skips row-level security for owners. Every tenant table therefore needs both `ENABLE` and `FORCE ROW LEVEL SECURITY`. The outbox has none: Debezium's re-read and the cleanup job would silently see no rows.
+
+**TODO Phase 4:** an admission policy that rejects service charts whose `DatabaseRole` asks for more than the table above. Until then PR review has to catch it.
+
+## Disk budget
+At most **8** data disks on AKS (2 nodes x 4). One per stateful pod:
+
+| Disk | Size | Phase |
+|---|---|---|
+| `services-db` | 8 Gi | 0 |
+| `platform-db` | 4 Gi | 0 |
+| Kafka | 5 Gi | 0 |
+| RabbitMQ | set later | 3 |
+| Prometheus | set later | 4 |
+| Loki | set later | 4 |
+
+That is **6 of 8**. Anything else that wants a disk (a second replica, Grafana, Alertmanager) comes out of the remaining 2. Each node takes only 4, so the pods with disks must also spread over both nodes.
 
 ## Dev/prod gaps
 Known differences between kind and AKS, accepted for Phase 0: no TLS on kind; NodePort + port mapping instead of a cloud load balancer; local-path disks instead of Azure disks; single replicas; Kafka without TLS/SCRAM users yet; solver function as a container (Phase 3); applied by Tilt instead of Argo CD (until the Argo step).
@@ -93,31 +128,35 @@ Known differences between kind and AKS, accepted for Phase 0: no TLS on kind; No
 - Strimzi, Keycloak and Apicurio already create NetworkPolicies for their own pods. In particular, Kafka Connect's REST port only admits the Strimzi operator. The deny-all baseline comes in Phase 4.
 - Watch items:
   - The Keycloak operator (26.8) adds a reconciling `KeycloakOIDCClient` CRD; realms, roles and users still need keycloak-config-cli.
-  - Topic ownership is open. `platform/kafka` turns off broker auto-creation and says topics are declared as `KafkaTopic` resources, but the smoke connector creates `smoke.public.outbox` itself (`topic.creation.*`). Decide under O-events with the first producing service: either `KafkaTopic` resources (partitions and retention in Git) or creation by Connect.
   - Strimzi 1.x can mount connector plugins from an OCI image volume (`KafkaConnect.spec.plugins`) instead of a custom image. That is worth revisiting once ImageVolume is confirmed on AKS.
 
 ## Memory
-Measured with `make mem` on 2026-12-10, WSL2 with 16 GB / 12 CPUs, idle after bring-up. Each profile started on a fresh cluster.
+Measured with `make mem` on 2026-12-12 with the shared Postgres servers, WSL2 with 16 GB / 12 CPUs, idle after bring-up. Each profile started on a fresh cluster.
 
 | Profile | Node total (`docker stats`) | Sum of pods (`kubectl top`) | Bring-up (`make ci`) |
 |---|---|---|---|
-| `core` | 2.8 GiB | 2.1 GiB | 2 min 53 s |
-| `events` | 3.5 GiB | 2.8 GiB | 2 min 57 s |
-| `all` | **5.7 GiB** | 4.5 GiB | 5 min 3 s |
+| `core` | 2.8 GiB | 2.0 GiB | 3 min 56 s |
+| `events` | 3.8 GiB | 2.9 GiB | 3 min 40 s |
+| `all` | **5.8 GiB** | 4.5 GiB | 5 min 7 s |
 
-Largest pods (`all`, re-measured 2026-12-11 with the Debezium connector running): kube-apiserver 900 Mi (it grows with the number of CRDs), Kafka Connect 831 Mi (limit 1 Gi; it was OOM-killed at 768 Mi), Keycloak 646 Mi, Kafka 608 Mi, Strimzi operator 245 Mi, Apicurio 228 Mi, Keycloak operator 210 Mi, Apicurio operator 186 Mi, Topic Operator 149 Mi; each Postgres 45–85 Mi. Idle CPU is about 1.2 cores.
+Largest pods (`all`): Kafka Connect 925 Mi, kube-apiserver 898 Mi (it grows with the number of CRDs), Keycloak 628 Mi, Kafka 478 Mi, Strimzi operator 258 Mi, Apicurio 213 Mi, Keycloak operator 207 Mi, Apicurio operator 187 Mi, Topic Operator 146 Mi, `platform-db` 112 Mi (limit 512 Mi), `services-db` 96 Mi (limit 1 Gi). Kafka Connect is close to its 1 Gi limit with two connectors: re-measure when `staff`'s connector is added, and raise the limit to 1.5 Gi if it is OOM-killed.
 
 The node total is what the machine pays. It includes the kubelet, containerd and page cache, so it is higher than the pod sum. Later phases add about 8 Spring services, the BFF and web (~3.5–4 GiB), plus RabbitMQ and observability (~1.5 GiB), for about 11–12 GiB with everything on. That fits 16 GB, but a dev normally runs a profile plus the services they work on.
 
 ## Acceptance tests
 `make smoke` (scripts/smoke.sh) checks:
-1. `smoke-db` accepts a network connection as its app user and runs with `wal_level=logical` (Debezium-ready).
+1. A service's owner user connects to its database over the network; `wal_level=logical`.
+   - Its users are refused on another service's database.
+   - Every database on both servers, the default ones included, admits only its owner and its Debezium user.
+   - No service user has superuser, createrole, createdb or bypassrls; only Debezium users replicate.
+   - Row-level security applies to the owner user: it sees only the current org's rows, none without an org, and can't write another org's.
 2. A KafkaTopic created through the Topic Operator round-trips a message.
 3. Kafka Connect has the Debezium `PostgresConnector` plugin loaded.
-3b. End to end CDC (profile `all`): a row the app user inserts into `smoke-db`'s `outbox` table arrives on topic `smoke.public.outbox`. The path runs through the `debezium` role, the publication, the Secret read via RBAC and the connector.
+3b. End to end CDC (profile `all`): a row the owner user inserts into `smoke`'s `outbox` table arrives on topic `smoke.public.outbox`.
+3c. Every replication slot is active and keeps its WAL.
 4. Apicurio stores and returns a JSON Schema.
 5. Keycloak issues a token to the `test` user of `shiftify-dev`.
 6. Envoy returns 401 on `/echo` without a token or with a tampered one, and 200 with a valid one.
 7. Mailpit's UI answers at `/mail`.
 
-Covers the platform side of R2, R3, R18, R23 and R24 (requirements.md).
+Covers the platform side of R2, R3, R10, R18, R23 and R24 (requirements.md).

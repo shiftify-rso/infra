@@ -23,6 +23,9 @@ spec:
     config.storage.replication.factor: -1
     offset.storage.replication.factor: -1
     status.storage.replication.factor: -1
+    # How often connectors confirm their position to Postgres (default 60 s). Until then the shared server keeps
+    # the WAL for their slots, so confirm often.
+    offset.flush.interval.ms: 10000
     # Lets connector configs reference Secrets: ${secrets:<namespace>/<secret>:<key>}
     config.providers: secrets
     config.providers.secrets.class: io.strimzi.kafka.KubernetesSecretConfigProvider

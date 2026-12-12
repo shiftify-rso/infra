@@ -17,14 +17,14 @@ Build plan Phase 0. The local part is done; the AKS part comes next.
 |---|---|
 | Local cluster (kind 1.36 + local registry), one-command up/down | done |
 | Tilt profiles `core` / `events` / `all`, hook for service Tiltfiles | done |
-| PostgreSQL (CloudNativePG, one cluster per database) | done |
+| PostgreSQL (CloudNativePG): shared servers `services-db` and `platform-db`, one database and user per service | done |
 | Kafka KRaft (Strimzi) + Kafka Connect with Debezium PostgreSQL | done |
 | Apicurio Registry (operator, Postgres storage) | done |
 | Keycloak (operator) + realm `shiftify-dev` as code (keycloak-config-cli) | done |
 | Envoy Gateway: one host, path routes, JWT policy against Keycloak | done |
 | Mailpit, metrics-server | done |
-| Smoke test, memory measurement | done (all profiles pass; `all` uses 5.7 GiB) |
-| Debezium end to end: outbox row → Kafka (smoke-db template) | done |
+| Smoke test, memory measurement | done (all profiles pass; `all` uses 5.8 GiB) |
+| Service database template (`charts/service-db`): generated passwords, access rules, RLS, outbox → Debezium → Kafka | done |
 | AKS (OpenTofu), Argo CD + Image Updater, prod env | next (Phase 0, AKS part) |
 | TLS + rate limiting at the edge (O-edge), CI for the Connect image | next |
 | RabbitMQ, KEDA | Phase 3 |
@@ -58,8 +58,8 @@ make creds                   # URLs and generated passwords
 ### Profiles
 | Profile | Groups (Tilt labels) | Contents |
 |---|---|---|
-| `core` | cluster, postgres, identity, edge, mail, dev | metrics-server, CNPG, Keycloak + realm, Envoy Gateway + echo, Mailpit, smoke-db |
-| `events` | cluster, postgres, events | CNPG, Strimzi, Kafka, Kafka Connect (Debezium), Apicurio |
+| `core` | cluster, postgres, identity, edge, mail, dev | metrics-server, CNPG, shared Postgres servers, Keycloak + realm, Envoy Gateway + echo, Mailpit, template test databases |
+| `events` | cluster, postgres, events | CNPG, shared Postgres servers, Strimzi, Kafka, Kafka Connect (Debezium), Apicurio |
 | `all` (default) | everything | |
 
 Combine with `make up PROFILE="core events"` (same as `all`).
@@ -71,20 +71,29 @@ make up SERVICES="staff auth"          # or: tilt up -- --services=staff --servi
 ```
 The service Tiltfile is found at `../services/<name>/Tiltfile` (`../bff`, `../web` for those), relative to this repo inside the `shiftify` workspace; override the root with `SHIFTIFY_ROOT`. Contract for a service Tiltfile:
 - deploy into namespace `shiftify-dev`, label its resources with the service name;
-- its own database is a CNPG `Cluster` named `<service>-db` (copy [`envs/dev/smoke-db`](envs/dev/smoke-db/smoke-db.yaml)); credentials appear in Secret `<service>-db-app`;
-- if it publishes events (transactional outbox), also copy the rest of that template:
-  - `CREATE ROLE debezium` in `initdb.postInitApplicationSQL`, plus the `debezium` managed role. The role then exists before the first migration;
-  - the WAL limits (`max_slot_wal_keep_size`, `max_wal_size`), 2 Gi storage on kind and **4 Gi in `values-prod.yaml`**;
-  - the `Publication` on `public.outbox`;
-  - in the service's own migration, right after it creates the table: `GRANT SELECT ON outbox TO debezium` (Debezium may read nothing else) and an index on `created_at`;
-  - the outbox cleanup `CronJob`: rows are kept **7 days** then deleted, so they can be re-read after a lost position. Don't delete rows right after publishing;
-  - the Role/RoleBinding that lets Kafka Connect read `<service>-db-debezium`;
-  - a `KafkaConnector` in namespace `platform` like [`envs/dev/smoke-cdc`](envs/dev/smoke-cdc/connector.yaml), with `snapshot.mode: when_needed`.
-
-  If Debezium stops reading for longer than 512 MB of WAL, Postgres invalidates the slot to protect the disk and the connector fails. Run `scripts/cdc-reset.sh <connector>`. It stops the connector, drops the slot, clears the saved position and restarts it. Debezium then re-sends the retained outbox rows: nothing from the last 7 days is lost, and consumers see duplicates, which they handle idempotently (SPEC §12). When removing a connector for good, drop its slot;
+- declare its database in its own chart (→ [Service database](#service-database)) and pass the rendered chart through `service_db()` from [`tilt/service_db.Tiltfile`](tilt/service_db.Tiltfile), which puts the steps in order. The service's own resource depends on `<service>-db-ready`;
 - validate JWTs with **both** `spring.security.oauth2.resourceserver.jwt.jwk-set-uri: http://keycloak-service.platform.svc:8080/auth/realms/shiftify-dev/protocol/openid-connect/certs` and `issuer-uri: http://localhost/auth/realms/shiftify-dev`. Never use `issuer-uri` alone: inside a pod `localhost` is the pod itself, so OIDC discovery fails at startup. With both set, Spring fetches keys from the internal URL and uses `issuer-uri` only to check the `iss` claim. The same applies to web's server side;
-- depend on platform resources by name: `cnpg-operator`, `postgres-images`, `dev-secrets`, `keycloak`, `realm-shiftify-dev`, `kafka`, `kafka-connect`, `apicurio`, `gateway` (Kafka ones need the `events` profile);
+- depend on platform resources by name: `services-db`, `keycloak`, `realm-shiftify-dev`, `kafka`, `kafka-connect`, `apicurio`, `gateway` (Kafka ones need the `events` profile);
 - expose HTTP through an `HTTPRoute` on Gateway `platform/shiftify` with a JWT `SecurityPolicy` like [`envs/dev/echo`](envs/dev/echo).
+
+### Service database
+All services share the PostgreSQL server `services-db`; each has its own database and users. A new service needs no change in this repo:
+1. **Copy** [`charts/service-db`](charts/service-db) into the service's chart: `templates/` (without `smoke-migration.yaml`), `files/credentials.sh` and the values. Set `service`. It contains:
+   - the password Job, which creates the Secrets `<service>-db-app` and `<service>-db-debezium` (keys `username`, `password`) if they are missing;
+   - the owner user `<service>`, the Debezium user `<service>_debezium` and the database `<service>`;
+   - the publication, Debezium connector and 7-day outbox cleanup. A service without events sets `events: false` and leaves the Debezium lines out of its migration.
+2. **Start the first Flyway migration** from [`files/V1__init.sql`](charts/service-db/files/V1__init.sql):
+   - `REVOKE CONNECT ON DATABASE <service> FROM PUBLIC` and `GRANT CONNECT` to `<service>_debezium`. Without the `REVOKE`, every other service's user can connect; `make smoke` checks every database;
+   - the `outbox` table, its index on `created_at`, and `GRANT SELECT` on it to `<service>_debezium`.
+3. **Every tenant table needs `org_id`, a policy and both `ENABLE` and `FORCE ROW LEVEL SECURITY`.** The service connects as the table owner, and Postgres skips policies for owners unless they are forced. In each transaction the service sets the org: `SELECT set_config('app.org_id', '<org id>', true)`. Without it, queries return no rows. Don't put RLS on `outbox`: Debezium's re-read and the cleanup would silently see nothing.
+4. **Connect** to `jdbc:postgresql://services-db-rw:5432/<service>` with `<service>-db-app`. Set Hikari's `maximum-pool-size` to **5** per pod. The owner user gets at most 20 connections over all pods, and a rolling update of 2 replicas runs 3 pods: 3 x 5 = 15, which leaves 5 for the cleanup job or a fourth pod. With larger pools the new pod can't connect and the rollout hangs. A service that scales past 3 replicas must raise `connections.owner` in its values and check that `max_connections` of `services-db` (200, planned for 8 services) still covers the sum.
+
+**Rules**
+- Never ask for `superuser`, `createrole`, `createdb` or `bypassrls`; only the Debezium user gets `replication`.
+- Don't delete outbox rows right after publishing. They are what Debezium re-reads after a lost slot.
+- When removing a service's connector for good, drop its replication slot, or it holds back WAL for everyone.
+
+**Lost replication slot:** if a connector doesn't read while the services write more than 3 GB of WAL, Postgres drops its slot's data to protect the shared disk. Events then stop, although Connect still shows `RUNNING`; `make smoke` reports it. Run `scripts/cdc-reset.sh <service>-outbox`. Debezium re-sends the outbox rows of the last 7 days, so nothing in that window is lost and consumers see duplicates, which they handle idempotently (SPEC §12).
 
 ### In-cluster addresses
 | What | Address |
@@ -94,13 +103,13 @@ The service Tiltfile is found at `../services/<name>/Tiltfile` (`../bff`, `../we
 | Apicurio Registry | `apicurio-app-service.platform:8080/apis/registry/v3` |
 | Keycloak | `keycloak-service.platform:8080/auth` (issuer in tokens: `http://localhost/auth/realms/shiftify-dev`) |
 | Mailpit SMTP | `mailpit.platform:1025` |
-| Service DB | `<service>-db-rw.shiftify-dev:5432` |
+| Service databases | `services-db-rw.shiftify-dev:5432`, database `<service>` |
 
 ## Smoke test
 ```sh
 make smoke
 ```
-Checks (skipped when the profile doesn't include the component): `smoke-db` accepts connections with `wal_level=logical`; a Kafka topic round-trips a message; the Debezium PostgreSQL plugin is loaded in Connect; a row inserted into `smoke-db`'s outbox table arrives on Kafka through Debezium (profile `all`); Apicurio stores a schema; Keycloak issues a token for `test`; Envoy answers `/echo` with 401 without/with a tampered token and 200 with a valid one; Mailpit answers at `/mail`. Exit code 0 means all passed.
+Checks (skipped when the profile doesn't include the component): a service user connects to its own database and is refused on another's; every database on both servers admits only its own users; service users have no extra rights; row-level security applies to the owner user; a Kafka topic round-trips a message; the Debezium PostgreSQL plugin is loaded in Connect; an outbox row arrives on Kafka through Debezium and all replication slots are healthy (profile `all`); Apicurio stores a schema; Keycloak issues a token for `test`; Envoy answers `/echo` with 401 without/with a tampered token and 200 with a valid one; Mailpit answers at `/mail`. Exit code 0 means all passed.
 
 By hand:
 ```sh
@@ -120,9 +129,9 @@ Measured idle on WSL2 (details in [SPEC.md → Memory](SPEC.md#memory)):
 
 | Profile | Node total | Bring-up |
 |---|---|---|
-| `core` | 2.8 GiB | ~3 min |
-| `events` | 3.5 GiB | ~3 min |
-| `all` | 5.7 GiB | ~5 min |
+| `core` | 2.8 GiB | ~4 min |
+| `events` | 3.8 GiB | ~4 min |
+| `all` | 5.8 GiB | ~5 min |
 
 Plan for about 1 GiB more per Spring service you add.
 
@@ -151,9 +160,11 @@ Makefile, Tiltfile, versions.env      entry points and pinned versions
 clusters/kind/                        kind config + kind-only overrides (NodePort gateway, Keycloak hostname, metrics-server)
 clusters/aks/                         (later) AKS overrides
 platform/<component>/                 cluster-agnostic base: chart values or kustomize manifests
-envs/dev/                             the dev environment: namespace, realm, echo + JWT policy, smoke-db
+charts/service-db/                    template for a service's database, copied into each service's chart
+tilt/service_db.Tiltfile              orders those database objects under Tilt
+envs/dev/                             the dev environment: namespace, services-db, realm, echo + JWT policy
 envs/prod/                            (later) the prod environment on AKS
-scripts/                              cluster, down, smoke, mem, creds, dev-secrets, azure-setup
+scripts/                              cluster, down, smoke, mem, creds, dev-secrets, cdc-reset, azure-setup
 ```
 
 ## Configuration
@@ -165,7 +176,7 @@ scripts/                              cluster, down, smoke, mem, creds, dev-secr
 | `KEEP_REGISTRY` | `make down` keeps the registry | `0` |
 | `BASE_URL` | smoke test edge URL | `http://localhost` |
 
-Generated credentials (never in Git): `keycloak-initial-admin` (Keycloak operator), `<name>-db-app` (CNPG), `realm-shiftify-dev-users` (`scripts/dev-secrets.sh`). They change on every new cluster; `make creds` prints them.
+Generated credentials (never in Git): `keycloak-initial-admin` (Keycloak operator), `<name>-db-app` and `<service>-db-debezium` (password Jobs in the cluster), `realm-shiftify-dev-users` (`scripts/dev-secrets.sh`). They change on every new cluster; `make creds` prints them.
 
 ## Versions
 | Component | Version | Pinned in |
@@ -173,7 +184,8 @@ Generated credentials (never in Git): `keycloak-initial-admin` (Keycloak operato
 | Kubernetes (kind node) | 1.36.4 (digest) | `versions.env` |
 | local registry | registry 3.1.3 | `versions.env` |
 | CloudNativePG | chart 0.29.2 / operator 1.30.2 | `versions.env` |
-| PostgreSQL | 18.7 (`minimal-trixie`) | `platform/postgres/image-catalog.yaml` |
+| PostgreSQL | 18.7 (`minimal-trixie`) | `platform/postgres/image-catalog.yaml`, `charts/service-db/values.yaml` (Jobs) |
+| curl (password Jobs) | 8.23.0 | `charts/service-db/values.yaml`, `platform/platform-db/credentials.yaml` |
 | Strimzi | 1.3.1 | `versions.env` |
 | Kafka | 4.3.2 (KRaft) | `platform/kafka/*.yaml`, Connect Dockerfile |
 | Debezium PostgreSQL connector | 3.7.1.Final (sha256) | `platform/kafka-connect-image/Dockerfile` |
@@ -197,6 +209,7 @@ Bump a version in one PR per component and run `make down ci smoke`. For Keycloa
 | Keycloak login page says "HTTPS required" | use `http://localhost`, not the machine's IP |
 | `realm-shiftify-dev` Job failing | it waits for Keycloak; check its log in the Tilt UI. After editing `envs/dev/realm/shiftify-dev.yaml` Tilt re-runs it |
 | Envoy returns 500/`Jwks remote fetch is failed` | Keycloak not ready yet or the realm Job hasn't run; wait and retry |
+| A service's events stop, connector shows `RUNNING` | its replication slot may be lost: `make smoke` reports it, `scripts/cdc-reset.sh <service>-outbox` recovers it |
 | Docker Hub `toomanyrequests` | `docker login` (pull rate limits apply to anonymous pulls) |
 | Start over | `make down && make up` |
 

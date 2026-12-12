@@ -1,0 +1,43 @@
+# Shared PostgreSQL server for the services (SPEC decision 11): one database, one owner user and one Debezium
+# user per service, declared in the service's own chart (template: charts/service-db).
+# The namespace (shiftify-<env>) is set in envs/<env>/services-db.
+apiVersion: postgresql.cnpg.io/v1
+kind: Cluster
+metadata:
+  name: services-db
+spec:
+  instances: 1
+  imageCatalogRef: {apiGroup: postgresql.cnpg.io, kind: ClusterImageCatalog, name: postgresql, major: 18}
+  storage: {size: 8Gi}   # data and WAL of all services (up to ~3.5 GB of it WAL)
+  bootstrap:
+    initdb:
+      # CNPG always creates one database. Services bring their own, so this one stays empty. Only CNPG's
+      # metrics exporter (member of pg_monitor) may connect to it and to the default database postgres.
+      database: app
+      owner: app
+      postInitSQL:
+        - REVOKE CONNECT ON DATABASE postgres FROM PUBLIC
+        - GRANT CONNECT ON DATABASE postgres TO pg_monitor
+        - REVOKE CONNECT ON DATABASE template1 FROM PUBLIC
+      postInitApplicationSQL:
+        - REVOKE CONNECT ON DATABASE app FROM PUBLIC
+        - GRANT CONNECT ON DATABASE app TO pg_monitor
+        - ALTER ROLE app NOLOGIN
+  postgresql:
+    parameters:
+      # 8 services x (20 owner + 4 Debezium) = 192, plus a few for CNPG and psql.
+      max_connections: "200"
+      shared_buffers: 128MB
+      # One slot and one sender per service with events, plus infra's smoke services and spares.
+      max_replication_slots: "16"
+      max_wal_senders: "16"
+      # WAL between checkpoints.
+      max_wal_size: 512MB
+      # WAL a slot may hold while its connector isn't reading. Past it Postgres invalidates the slot instead of
+      # filling the disk for everyone (recovery: scripts/cdc-reset.sh). Shared, so every service's writes count.
+      # A healthy slot also trails by up to ~45 s of writes (heartbeat, Connect flush and Postgres's own 15 s
+      # snapshots). At 30 MB/s a 1GB cap lost the slot; with 3GB it peaked at 1.8GB behind at 40 MB/s.
+      max_slot_wal_keep_size: 3GB
+  resources:
+    requests: {cpu: 100m, memory: 256Mi}
+    limits: {memory: 1Gi}
