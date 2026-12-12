@@ -139,7 +139,9 @@ The cluster runs on a student subscription, and we move to the next teammate's w
 make azure-setup    # prints what to do by hand, waits, then sets the account up (asks before changing anything)
 make azure-check    # only reports whether the account is ready
 ```
-It registers the Azure services we use, picks a region and node size within your vCPU quota, creates the storage for OpenTofu's state, adds a budget alert (`BUDGET`, default 80) and writes the settings to `.env.azure` (gitignored, no secrets). It doesn't create the cluster; that comes with the AKS part.
+It registers the Azure services we use, picks a region and node size within your vCPU quota, creates the storage for OpenTofu's state, adds a budget that emails you at 50%, 80% and 90% (`BUDGET`, default 100) and writes the settings to `.env.azure` (gitignored, no secrets). It doesn't create the cluster; that comes with the AKS part.
+
+**Costs:** the budget only warns. What stops costs is the student subscription's spending limit: when the credit runs out, Azure shuts everything down and never charges you. The script refuses to run if that limit is off.
 
 **Switching accounts:** destroy the cluster on the old account before its credit runs out, log in with the new one and run `make azure-setup`. Each account has its own state, so nothing is copied between them.
 

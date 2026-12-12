@@ -3,7 +3,7 @@
 # then checks the account and sets it up. Safe to re-run. Does NOT create the cluster.
 #   scripts/azure-setup.sh           instructions, then setup (asks before changing anything)
 #   scripts/azure-setup.sh --check   only report whether the account is ready; changes nothing
-# Env: REGION (force a region), BUDGET (alert amount in your billing currency, default 80)
+# Env: REGION (force a region), BUDGET (alert amount in your billing currency, default 100)
 source "$(dirname "$0")/lib.sh"
 
 case "${1:-}" in
@@ -20,7 +20,7 @@ NODE_COUNT=2
 NODE_VCPUS=2
 STATE_GROUP=shiftify-tfstate
 STATE_CONTAINER=tfstate
-BUDGET=${BUDGET:-80}
+BUDGET=${BUDGET:-100}
 ENV_FILE="$INFRA_DIR/.env.azure"   # gitignored; no secrets in it
 
 [[ "$BUDGET" =~ ^[1-9][0-9]*$ ]] || die "BUDGET must be a whole number, got '$BUDGET'"
@@ -78,6 +78,13 @@ SUB_STATE=$(az account show --query state -o tsv)
 USER_NAME=$(az account show --query user.name -o tsv)
 info "account $USER_NAME, subscription '$SUB_NAME' ($SUB_STATE)"
 [ "$SUB_STATE" = Enabled ] || die "the subscription is $SUB_STATE; a student subscription is disabled when its credit runs out"
+
+# The spending limit is the only thing that really stops costs: when the credit is gone, Azure shuts the
+# subscription down instead of charging anyone. Budgets only send emails.
+SPENDING_LIMIT=$(az rest --method get --url "https://management.azure.com/subscriptions/$SUB_ID?api-version=2022-12-01" \
+  --query subscriptionPolicies.spendingLimit -o tsv)
+[ "$SPENDING_LIMIT" = On ] || die "the spending limit of this subscription is '$SPENDING_LIMIT', so it could charge real money. Use an Azure for Students subscription"
+info "spending limit is on: Azure stops everything when the credit runs out and never charges you"
 
 arm "providers/Microsoft.Authorization/permissions?api-version=2022-04-01" "value[].actions[]" | grep -qxF '*' \
   || die "you need Owner or Contributor rights on this subscription"
@@ -161,7 +168,8 @@ cat <<TXT
 This will change the subscription '$SUB_NAME' of $USER_NAME:
   - register the Azure services listed above (free)
   - create resource group $STATE_GROUP with storage account $STATE_ACCOUNT, for OpenTofu's state (cents per month)
-  - create a budget alert at $BUDGET (your billing currency); it emails $USER_NAME and does not stop spending
+  - create a budget of $BUDGET (your billing currency) that emails $USER_NAME at 50%, 80% and 90%.
+    It only warns; the spending limit is what stops costs when the credit runs out
 It does not create the cluster.
 
 TXT
@@ -213,7 +221,7 @@ else
   cat >"$body" <<JSON
 {"properties": {"category": "Cost", "amount": $BUDGET, "timeGrain": "Annually",
   "timePeriod": {"startDate": "$(date -u +%Y-%m-01)T00:00:00Z"},
-  "notifications": {"half": $(alert 50), "most": $(alert 80), "all": $(alert 100)}}}
+  "notifications": {"half": $(alert 50), "most": $(alert 80), "nearly": $(alert 90)}}}
 JSON
   if az rest --method put --body "@$body" -o none \
       --url "https://management.azure.com/subscriptions/$SUB_ID/providers/Microsoft.Consumption/budgets/shiftify?api-version=2023-05-01"; then
