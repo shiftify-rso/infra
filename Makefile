@@ -6,10 +6,10 @@ PROFILE  ?= all
 SERVICES ?=
 TILT_ARGS = $(foreach p,$(PROFILE),--profile=$(p)) $(foreach s,$(SERVICES),--services=$(s))
 
-.PHONY: help cluster up ci smoke mem creds down
+.PHONY: help cluster up ci smoke mem creds down azure-setup azure-check
 
 help:
-	@grep -E '^[a-z-]+:.*## ' $(MAKEFILE_LIST) | awk -F':.*## ' '{printf "  %-8s %s\n", $$1, $$2}'
+	@grep -E '^[a-z-]+:.*## ' $(MAKEFILE_LIST) | awk -F':.*## ' '{printf "  %-12s %s\n", $$1, $$2}'
 
 cluster: ## create the kind cluster + local registry (idempotent)
 	@scripts/cluster.sh
@@ -31,3 +31,9 @@ creds: ## print local URLs and generated credentials
 
 down: ## delete the cluster and the registry (all data is lost)
 	@scripts/down.sh
+
+azure-setup: ## prepare your Azure student account (instructions first, then setup)
+	@scripts/azure-setup.sh
+
+azure-check: ## report whether your Azure account is ready; changes nothing
+	@scripts/azure-setup.sh --check

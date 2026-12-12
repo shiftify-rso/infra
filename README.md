@@ -133,6 +133,16 @@ make down KEEP_REGISTRY=1    # keep the registry (and its image cache)
 ```
 Stopping Tilt (Ctrl-C) leaves everything running; `tilt down` removes the platform but keeps the cluster.
 
+## Azure account
+The cluster runs on a student subscription, and we move to the next teammate's when the credit runs out. To prepare yours:
+```sh
+make azure-setup    # prints what to do by hand, waits, then sets the account up (asks before changing anything)
+make azure-check    # only reports whether the account is ready
+```
+It registers the Azure services we use, picks a region and node size within your vCPU quota, creates the storage for OpenTofu's state, adds a budget alert (`BUDGET`, default 80) and writes the settings to `.env.azure` (gitignored, no secrets). It doesn't create the cluster; that comes with the AKS part.
+
+**Switching accounts:** destroy the cluster on the old account before its credit runs out, log in with the new one and run `make azure-setup`. Each account has its own state, so nothing is copied between them.
+
 ## Layout
 ```
 Makefile, Tiltfile, versions.env      entry points and pinned versions
@@ -141,7 +151,7 @@ clusters/aks/                         (later) AKS overrides
 platform/<component>/                 cluster-agnostic base: chart values or kustomize manifests
 envs/dev/                             the dev environment: namespace, realm, echo + JWT policy, smoke-db
 envs/prod/                            (later) the prod environment on AKS
-scripts/                              cluster, down, smoke, mem, creds, dev-secrets
+scripts/                              cluster, down, smoke, mem, creds, dev-secrets, azure-setup
 ```
 
 ## Configuration
