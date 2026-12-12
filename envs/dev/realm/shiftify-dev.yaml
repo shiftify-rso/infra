@@ -14,6 +14,53 @@ roles:
       description: Edit and publish schedules; approve time off and swaps
     - name: employee
       description: View schedules; availability, time off, swaps
+# Replaces the whole user profile, so Keycloak's built-in fields are repeated here unchanged.
+attributes:
+  userProfileEnabled: "true"   # without it keycloak-config-cli silently skips userProfile
+userProfile:
+  attributes:
+    - name: username
+      displayName: ${username}
+      permissions: {view: [admin, user], edit: [admin, user]}
+      validations:
+        length: {min: 3, max: 255}
+        username-prohibited-characters: {}
+        up-username-not-idn-homograph: {}
+    - name: email
+      displayName: ${email}
+      required: {roles: [user]}
+      permissions: {view: [admin, user], edit: [admin, user]}
+      validations:
+        email: {}
+        length: {max: 255}
+    - name: firstName
+      displayName: ${firstName}
+      required: {roles: [user]}
+      permissions: {view: [admin, user], edit: [admin, user]}
+      validations:
+        length: {max: 255}
+        person-name-prohibited-characters: {}
+    - name: lastName
+      displayName: ${lastName}
+      required: {roles: [user]}
+      permissions: {view: [admin, user], edit: [admin, user]}
+      validations:
+        length: {max: 255}
+        person-name-prohibited-characters: {}
+    # The user's organization (tenant). Services trust this claim, so only admins may edit it: a user who could
+    # change it could read another organization's data. Dev placeholder; O-auth decides the final claim design.
+    - name: org_id
+      displayName: Organization ID
+      multivalued: false
+      permissions: {view: [admin, user], edit: [admin]}
+      validations:
+        pattern:
+          pattern: "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$"
+          error-message: org_id must be a lowercase uuid
+  groups:
+    - name: user-metadata
+      displayHeader: User metadata
+      displayDescription: Attributes, which refer to user metadata
 clients:
   - clientId: web
     name: Shiftify web app
@@ -26,12 +73,36 @@ clients:
     attributes:
       pkce.code.challenge.method: S256
       post.logout.redirect.uris: "http://localhost/*##http://localhost:5173/*"
+    protocolMappers:
+      - name: org_id
+        protocol: openid-connect
+        protocolMapper: oidc-usermodel-attribute-mapper
+        config:
+          user.attribute: org_id
+          claim.name: org_id
+          jsonType.label: String
+          multivalued: "false"
+          access.token.claim: "true"
+          id.token.claim: "false"
+          userinfo.token.claim: "false"
   # Dev-only CLI client: password grant for the smoke test and curl. Never in staging/prod realms.
   - clientId: dev-cli
     name: Dev CLI (smoke test)
     publicClient: true
     standardFlowEnabled: false
     directAccessGrantsEnabled: true
+    protocolMappers:
+      - name: org_id
+        protocol: openid-connect
+        protocolMapper: oidc-usermodel-attribute-mapper
+        config:
+          user.attribute: org_id
+          claim.name: org_id
+          jsonType.label: String
+          multivalued: "false"
+          access.token.claim: "true"
+          id.token.claim: "false"
+          userinfo.token.claim: "false"
 users:
   - username: admin
     email: admin@shiftify.test
@@ -40,6 +111,7 @@ users:
     enabled: true
     emailVerified: true
     realmRoles: [admin]
+    attributes: {org_id: ["0b9f7c1e-5d3a-4e2b-9a41-6c8d2f7e1a35"]}   # the dev organization, same for both users
     credentials:
       - type: password
         value: $(env:REALM_ADMIN_PASSWORD)
@@ -51,6 +123,7 @@ users:
     enabled: true
     emailVerified: true
     realmRoles: [employee]
+    attributes: {org_id: ["0b9f7c1e-5d3a-4e2b-9a41-6c8d2f7e1a35"]}
     credentials:
       - type: password
         value: $(env:REALM_TEST_PASSWORD)
