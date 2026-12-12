@@ -86,7 +86,7 @@ All services share the PostgreSQL server `services-db`; each has its own databas
    - `REVOKE CONNECT ON DATABASE <service> FROM PUBLIC` and `GRANT CONNECT` to `<service>_debezium`. Without the `REVOKE`, every other service's user can connect; `make smoke` checks every database;
    - the `outbox` table, its index on `created_at`, and `GRANT SELECT` on it to `<service>_debezium`.
 3. **Every tenant table needs `org_id`, a policy and both `ENABLE` and `FORCE ROW LEVEL SECURITY`.** The service connects as the table owner, and Postgres skips policies for owners unless they are forced. In each transaction the service sets the org: `SELECT set_config('app.org_id', '<org id>', true)`. Without it, queries return no rows. Don't put RLS on `outbox`: Debezium's re-read and the cleanup would silently see nothing.
-4. **Connect** to `jdbc:postgresql://services-db-rw:5432/<service>` with `<service>-db-app`. The owner user gets at most 20 connections over all pods, so keep `maximum-pool-size` at 10 or less.
+4. **Connect** to `jdbc:postgresql://services-db-rw:5432/<service>` with `<service>-db-app`. Set Hikari's `maximum-pool-size` to **5** per pod. The owner user gets at most 20 connections over all pods, and a rolling update of 2 replicas runs 3 pods: 3 x 5 = 15, which leaves 5 for the cleanup job or a fourth pod. With larger pools the new pod can't connect and the rollout hangs. A service that scales past 3 replicas must raise `connections.owner` in its values and check that `max_connections` of `services-db` (200, planned for 8 services) still covers the sum.
 
 **Rules**
 - Never ask for `superuser`, `createrole`, `createdb` or `bypassrls`; only the Debezium user gets `replication`.

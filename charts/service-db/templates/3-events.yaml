@@ -61,7 +61,8 @@ subjects:
   - {kind: ServiceAccount, name: connect-connect, namespace: platform}
 ---
 # Rows inserted into outbox appear on topic <service>.public.outbox.
-# Topic names and the outbox event router are decided per producer (O-events); this one stays plain.
+# A real service declares its topics as KafkaTopics in its own chart, named <service>.<entity>.v1, and routes
+# the outbox rows to them (O-events); this one stays plain.
 apiVersion: kafka.strimzi.io/v1
 kind: KafkaConnector
 metadata:

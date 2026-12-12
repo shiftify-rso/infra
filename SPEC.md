@@ -10,7 +10,8 @@
 |---|---|---|
 | O-tenant | **Plan, not built.** Namespace `shiftify-prod-<org>` per tenant (`shiftify-dev-<org>` on kind) for tenant-scoped config, Secrets, ResourceQuota and NetworkPolicy; services stay pooled in `shiftify-<env>`. Onboarding = a templated set of those objects (Helm/kustomize) applied by Argo CD. Demo tenants: two orgs in prod | Matches §1 pooled tenancy; isolation of data stays with RLS, the namespace holds what differs per tenant |
 | O-edge | **Plan, not built.** One public hostname (Azure public IP DNS label), path routing as on kind; HTTPS listener with a cert-manager + Let's Encrypt (HTTP-01) certificate; Envoy Gateway `BackendTrafficPolicy` rate limit per client IP on `/api` and `/graphql`. Not public on AKS: Mailpit UI (its route exists only in `clusters/kind`; port-forward instead) and Keycloak's admin console and master realm (block `/auth/admin` and `/auth/realms/master` at the gateway; port-forward for admin work) | A DNS label gives exactly one hostname, which is why kind also uses one host + paths. Only login, token and JWKS endpoints need to be public |
-| O-events (part) | Outbox recovery: the connector uses `snapshot.mode: when_needed` and outbox rows are kept 7 days (cleanup `CronJob`), so after a lost replication slot `scripts/cdc-reset.sh` re-sends them. Topic ownership is still open (Notes) | Keeps §12's at-least-once promise when a slot is invalidated; the cost is duplicates, which idempotent consumers already handle |
+| O-events (part) | Outbox recovery: the connector uses `snapshot.mode: when_needed` and outbox rows are kept 7 days (cleanup `CronJob`), so after a lost replication slot `scripts/cdc-reset.sh` re-sends them. | Keeps §12's at-least-once promise when a slot is invalidated; the cost is duplicates, which idempotent consumers already handle |
+| O-events (topics) | Each service declares its topics as `KafkaTopic` resources in its own chart (namespace `platform`), named `<service>.<entity>.v1`, e.g. `staff.employee.v1`. Only infra's smoke services let Connect create theirs (`<service>.public.outbox`) | Partitions and retention are in Git, and a new service needs no infra PR (same idea as decision 13) |
 | O-observe | Open | Out of scope for Phase 0 |
 
 ## Local platform decisions (Phase 0)
@@ -127,7 +128,6 @@ Known differences between kind and AKS, accepted for Phase 0: no TLS on kind; No
 - Strimzi, Keycloak and Apicurio already create NetworkPolicies for their own pods. In particular, Kafka Connect's REST port only admits the Strimzi operator. The deny-all baseline comes in Phase 4.
 - Watch items:
   - The Keycloak operator (26.8) adds a reconciling `KeycloakOIDCClient` CRD; realms, roles and users still need keycloak-config-cli.
-  - Topic ownership is open. `platform/kafka` turns off broker auto-creation and says topics are declared as `KafkaTopic` resources, but the smoke connector creates `smoke.public.outbox` itself (`topic.creation.*`). Decide under O-events with the first producing service: either `KafkaTopic` resources (partitions and retention in Git) or creation by Connect.
   - Strimzi 1.x can mount connector plugins from an OCI image volume (`KafkaConnect.spec.plugins`) instead of a custom image. That is worth revisiting once ImageVolume is confirmed on AKS.
 
 ## Memory
@@ -139,7 +139,7 @@ Measured with `make mem` on 2026-12-12 with the shared Postgres servers, WSL2 wi
 | `events` | 3.8 GiB | 2.9 GiB | 3 min 40 s |
 | `all` | **5.8 GiB** | 4.5 GiB | 5 min 7 s |
 
-Largest pods (`all`): Kafka Connect 925 Mi, kube-apiserver 898 Mi (it grows with the number of CRDs), Keycloak 628 Mi, Kafka 478 Mi, Strimzi operator 258 Mi, Apicurio 213 Mi, Keycloak operator 207 Mi, Apicurio operator 187 Mi, Topic Operator 146 Mi, `platform-db` 112 Mi (limit 512 Mi), `services-db` 96 Mi (limit 1 Gi). Kafka Connect is close to its 1 Gi limit with two connectors: re-measure when services add theirs.
+Largest pods (`all`): Kafka Connect 925 Mi, kube-apiserver 898 Mi (it grows with the number of CRDs), Keycloak 628 Mi, Kafka 478 Mi, Strimzi operator 258 Mi, Apicurio 213 Mi, Keycloak operator 207 Mi, Apicurio operator 187 Mi, Topic Operator 146 Mi, `platform-db` 112 Mi (limit 512 Mi), `services-db` 96 Mi (limit 1 Gi). Kafka Connect is close to its 1 Gi limit with two connectors: re-measure when `staff`'s connector is added, and raise the limit to 1.5 Gi if it is OOM-killed.
 
 The node total is what the machine pays. It includes the kubelet, containerd and page cache, so it is higher than the pod sum. Later phases add about 8 Spring services, the BFF and web (~3.5–4 GiB), plus RabbitMQ and observability (~1.5 GiB), for about 11–12 GiB with everything on. That fits 16 GB, but a dev normally runs a profile plus the services they work on.
 
