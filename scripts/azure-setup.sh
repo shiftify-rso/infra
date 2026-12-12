@@ -13,9 +13,10 @@ case "${1:-}" in
 esac
 
 PROVIDERS="Microsoft.Compute Microsoft.ContainerService Microsoft.Network Microsoft.Storage Microsoft.Web"
-# Preference order. Nodes need 16 GB and at least 8 data disks each (SPEC decision 11, plus monitoring).
-REGIONS="polandcentral austriaeast spaincentral germanywestcentral italynorth"
-NODE_SIZES="Standard_E2as_v7 Standard_E2s_v7 Standard_E2s_v6"
+# Preference order. Nodes have 2 vCPUs and 16 GB. Student accounts get 6 vCPUs per region, 4 per size family,
+# and none at all for the newer (v5 and up) families.
+REGIONS="austriaeast spaincentral polandcentral germanywestcentral italynorth"
+NODE_SIZES="Standard_E2as_v4 Standard_E2s_v3 Standard_E2ds_v4"
 NODE_COUNT=2
 NODE_VCPUS=2
 STATE_GROUP=shiftify-tfstate
@@ -124,10 +125,12 @@ pick_nodes() { # sets REGION + NODE_SIZE to the first pair that is offered and w
     return 0
   fi
   local r size skus usage family blocked total_free family_free need=$((NODE_COUNT * NODE_VCPUS))
+  QUOTA_SEEN=0
   for r in $regions; do
     usage=$(arm "providers/Microsoft.Compute/locations/$r/usages?api-version=2024-07-01" "value[].[name.value, limit, currentValue]")
     total_free=$(awk -F'\t' '$1 == "cores" {print $2 - $3}' <<<"$usage")
     if [ -z "$total_free" ]; then warn "$r: Azure returned no vCPU quota"; continue; fi
+    QUOTA_SEEN=1
     info "$r: $total_free vCPUs free in total"
     [ "$total_free" -ge "$need" ] || continue
     skus=$(arm "providers/Microsoft.Compute/skus?api-version=2021-07-01&%24filter=location%20eq%20%27$r%27" \
@@ -183,9 +186,10 @@ done
 # Quota can take a moment to appear after Microsoft.Compute is registered.
 for attempt in 1 2 3 4; do
   if pick_nodes; then break; fi
-  [ "$attempt" -lt 4 ] || die "no allowed region has room for $NODE_COUNT x $NODE_VCPUS-vCPU nodes. Nothing was created. See Quotas in the Azure portal"
-  [ -n "$missing" ] || die "no allowed region has room for $NODE_COUNT x $NODE_VCPUS-vCPU nodes. Nothing was created. See Quotas in the Azure portal"
-  info "quota may not be visible yet, retrying in 30 s"
+  if [ "$QUOTA_SEEN" = 1 ] || [ "$attempt" = 4 ]; then
+    die "no allowed region has room for $NODE_COUNT x $NODE_VCPUS-vCPU nodes. Nothing was created. See Quotas in the Azure portal"
+  fi
+  info "quota is not visible yet, retrying in 30 s"
   sleep 30
 done
 info "nodes: $NODE_COUNT x $NODE_SIZE in $REGION"
