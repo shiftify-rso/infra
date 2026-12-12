@@ -1,0 +1,35 @@
+{{- $s := .Values.service -}}
+# The service's users and database on the shared server.
+# Rights: never superuser, createrole, createdb or bypassrls; only the Debezium user gets replication.
+# TODO Phase 4: an admission policy that rejects DatabaseRoles asking for more than this.
+apiVersion: postgresql.cnpg.io/v1
+kind: DatabaseRole
+metadata:
+  name: {{ $s }}
+  namespace: {{ .Release.Namespace }}
+  labels: {{- include "service-db.labels" . | nindent 4 }}
+  annotations: {argocd.argoproj.io/sync-wave: "-1"}
+spec:
+  cluster: {name: {{ .Values.server }}}
+  name: {{ $s }}
+  login: true
+  superuser: false
+  createrole: false
+  createdb: false
+  bypassrls: false
+  replication: false
+  connectionLimit: {{ .Values.connections.owner }}
+  passwordSecret: {name: {{ $s }}-db-app}
+---
+apiVersion: postgresql.cnpg.io/v1
+kind: Database
+metadata:
+  name: {{ $s }}
+  namespace: {{ .Release.Namespace }}
+  labels: {{- include "service-db.labels" . | nindent 4 }}
+  annotations: {argocd.argoproj.io/sync-wave: "-1"}   # Argo CD waits until it exists before starting the service
+spec:
+  cluster: {name: {{ .Values.server }}}
+  name: {{ $s }}
+  owner: {{ $s }}
+  databaseReclaimPolicy: retain   # removing the chart keeps the data

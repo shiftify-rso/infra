@@ -1,0 +1,45 @@
+{{- if .Values.migrationJob }}
+{{- $s := .Values.service -}}
+# Stands in for Flyway in infra's smoke services. Don't copy this file.
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: {{ $s }}-db-migration
+  namespace: {{ .Release.Namespace }}
+  labels: {{- include "service-db.labels" . | nindent 4 }}
+data:
+  V1__init.sql: |
+{{ tpl (.Files.Get "files/V1__init.sql") . | indent 4 }}
+---
+apiVersion: batch/v1
+kind: Job
+metadata:
+  name: {{ $s }}-db-migration
+  namespace: {{ .Release.Namespace }}
+  labels: {{- include "service-db.labels" . | nindent 4 }}
+spec:
+  backoffLimit: 10
+  template:
+    metadata:
+      labels: {{- include "service-db.labels" . | nindent 8 }}
+    spec:
+      restartPolicy: OnFailure      # retried until the users and the database exist, like a service pod
+      automountServiceAccountToken: false
+      securityContext: {runAsNonRoot: true, runAsUser: 26, seccompProfile: {type: RuntimeDefault}}
+      containers:
+        - name: migrate
+          image: {{ .Values.images.postgres }}
+          command: [sh, -ec]
+          args:
+            - |
+              done=$(psql -Atc "select to_regclass('public.outbox') is not null")
+              if [ "$done" = t ]; then echo "already migrated"; exit 0; fi
+              psql -v ON_ERROR_STOP=1 -1 -f /sql/V1__init.sql
+          env: {{- include "service-db.ownerEnv" . | nindent 12 }}
+          securityContext: {{ include "service-db.containerSecurity" . }}
+          resources:
+            requests: {cpu: 10m, memory: 32Mi}
+            limits: {memory: 64Mi}
+          volumeMounts: [{name: sql, mountPath: /sql, readOnly: true}]
+      volumes: [{name: sql, configMap: {name: {{ $s }}-db-migration}}]
+{{- end }}

@@ -8,6 +8,6 @@ This folder will hold the AKS-only overrides of `platform/*`, mirroring `cluster
 - storage classes;
 - the Argo CD applications and Image Updater config.
 
-Kubernetes minor: 1.36, the same as kind. Node size: must allow about 11 attached data disks (SPEC decision 11).
-CNPG volumes: at least 4 Gi each (data and WAL share the volume; Azure bills 4 GiB as the smallest tier anyway).
+Kubernetes minor: 1.36, the same as kind. Disks: at most 8 (2 nodes x 4), 6 planned (SPEC → Disk budget). The pods with disks must spread over both nodes.
+Postgres: the same two shared servers as kind, with the same sizes (`platform/services-db`, `platform/platform-db`).
 No metrics-server here (AKS ships it).

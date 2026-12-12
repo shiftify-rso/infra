@@ -1,0 +1,67 @@
+# Shared PostgreSQL server for the platform: Keycloak and Apicurio, one database and user each.
+# Neither has migrations of ours, so their access rules are set here, when the server is created.
+apiVersion: postgresql.cnpg.io/v1
+kind: Cluster
+metadata:
+  name: platform-db
+  namespace: platform
+  annotations: {argocd.argoproj.io/sync-wave: "-1"}
+spec:
+  instances: 1
+  imageCatalogRef: {apiGroup: postgresql.cnpg.io, kind: ClusterImageCatalog, name: postgresql, major: 18}
+  storage: {size: 4Gi}
+  bootstrap:
+    initdb:
+      # CNPG always creates one database. It stays empty; only CNPG's metrics exporter (member of pg_monitor)
+      # may connect to it and to the default database postgres.
+      database: app
+      owner: app
+      # Runs once, as superuser. The roles get login and password from the DatabaseRoles below.
+      # A database added later needs the same statements run by hand.
+      postInitSQL:
+        - REVOKE CONNECT ON DATABASE postgres FROM PUBLIC
+        - GRANT CONNECT ON DATABASE postgres TO pg_monitor
+        - REVOKE CONNECT ON DATABASE template1 FROM PUBLIC
+        - CREATE ROLE keycloak
+        - CREATE DATABASE keycloak OWNER keycloak
+        - REVOKE CONNECT ON DATABASE keycloak FROM PUBLIC
+        - CREATE ROLE apicurio
+        - CREATE DATABASE apicurio OWNER apicurio
+        - REVOKE CONNECT ON DATABASE apicurio FROM PUBLIC
+      postInitApplicationSQL:
+        - REVOKE CONNECT ON DATABASE app FROM PUBLIC
+        - GRANT CONNECT ON DATABASE app TO pg_monitor
+        - ALTER ROLE app NOLOGIN
+  postgresql:
+    parameters:
+      # Keycloak pool 30 (two pods during an update: 60) + Apicurio pool 15 (30).
+      max_connections: "100"
+      shared_buffers: 64MB
+      max_wal_size: 256MB
+  resources:
+    requests: {cpu: 50m, memory: 192Mi}
+    limits: {memory: 512Mi}
+---
+apiVersion: postgresql.cnpg.io/v1
+kind: DatabaseRole
+metadata:
+  name: keycloak
+  namespace: platform
+  annotations: {argocd.argoproj.io/sync-wave: "-1"}
+spec:
+  cluster: {name: platform-db}
+  name: keycloak
+  login: true
+  passwordSecret: {name: keycloak-db-app}
+---
+apiVersion: postgresql.cnpg.io/v1
+kind: DatabaseRole
+metadata:
+  name: apicurio
+  namespace: platform
+  annotations: {argocd.argoproj.io/sync-wave: "-1"}
+spec:
+  cluster: {name: platform-db}
+  name: apicurio
+  login: true
+  passwordSecret: {name: apicurio-db-app}

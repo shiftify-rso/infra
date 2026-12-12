@@ -1,0 +1,142 @@
+{{- if .Values.events }}
+{{- $s := .Values.service -}}
+# Transactional outbox → Debezium → Kafka: one user, publication, slot and connector per service.
+# The user reads only what the migration grants (files/V1__init.sql).
+apiVersion: postgresql.cnpg.io/v1
+kind: DatabaseRole
+metadata:
+  name: {{ $s }}-debezium
+  namespace: {{ .Release.Namespace }}
+  labels: {{- include "service-db.labels" . | nindent 4 }}
+  annotations: {argocd.argoproj.io/sync-wave: "-1"}
+spec:
+  cluster: {name: {{ .Values.server }}}
+  name: {{ $s }}_debezium
+  login: true
+  replication: true
+  superuser: false
+  createrole: false
+  createdb: false
+  bypassrls: false
+  connectionLimit: {{ .Values.connections.debezium }}
+  passwordSecret: {name: {{ $s }}-db-debezium}
+---
+# Applied once the migration has created the table. Debezium uses it and never creates its own.
+apiVersion: postgresql.cnpg.io/v1
+kind: Publication
+metadata:
+  name: {{ $s }}-debezium
+  namespace: {{ .Release.Namespace }}
+  labels: {{- include "service-db.labels" . | nindent 4 }}
+  annotations: {argocd.argoproj.io/sync-wave: "1"}
+spec:
+  cluster: {name: {{ .Values.server }}}
+  dbname: {{ $s }}
+  name: debezium_{{ $s }}   # CNPG wants publication names unique per server, not per database
+  target:
+    objects:
+      - table: {schema: public, name: outbox}
+---
+# Kafka Connect may read only this Secret, as ${secrets:<namespace>/{{ $s }}-db-debezium:password}.
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata:
+  name: {{ $s }}-db-debezium-reader
+  namespace: {{ .Release.Namespace }}
+  labels: {{- include "service-db.labels" . | nindent 4 }}
+rules:
+  - apiGroups: [""]
+    resources: [secrets]
+    resourceNames: [{{ $s }}-db-debezium]
+    verbs: [get]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata:
+  name: {{ $s }}-db-debezium-reader
+  namespace: {{ .Release.Namespace }}
+  labels: {{- include "service-db.labels" . | nindent 4 }}
+roleRef: {apiGroup: rbac.authorization.k8s.io, kind: Role, name: {{ $s }}-db-debezium-reader}
+subjects:
+  - {kind: ServiceAccount, name: connect-connect, namespace: platform}
+---
+# Rows inserted into outbox appear on topic <service>.public.outbox.
+# Topic names and the outbox event router are decided per producer (O-events); this one stays plain.
+apiVersion: kafka.strimzi.io/v1
+kind: KafkaConnector
+metadata:
+  name: {{ $s }}-outbox
+  namespace: platform          # next to the KafkaConnect cluster
+  labels:
+    strimzi.io/cluster: connect
+    {{- include "service-db.labels" . | nindent 4 }}
+  annotations: {argocd.argoproj.io/sync-wave: "2"}
+spec:
+  class: io.debezium.connector.postgresql.PostgresConnector
+  tasksMax: 1
+  autoRestart:
+    enabled: true
+  config:
+    database.hostname: {{ .Values.server }}-rw.{{ .Release.Namespace }}.svc
+    database.port: 5432
+    database.dbname: {{ $s }}
+    database.user: {{ $s }}_debezium
+    database.password: ${secrets:{{ .Release.Namespace }}/{{ $s }}-db-debezium:password}
+    topic.prefix: {{ $s }}
+    plugin.name: pgoutput
+    publication.name: debezium_{{ $s }}
+    publication.autocreate.mode: disabled
+    # The slot survives connector deletion and then retains WAL: drop it when removing a connector.
+    slot.name: debezium_{{ $s }}
+    table.include.list: public.outbox
+    # The WAL is shared by all databases on the server. Without events of its own a connector never confirms
+    # a newer position, so the other services' writes would push its slot past max_slot_wal_keep_size.
+    # The heartbeat writes a small WAL message into this database, which moves the slot forward.
+    heartbeat.interval.ms: 10000
+    heartbeat.action.query: SELECT pg_logical_emit_message(false, 'heartbeat', '')
+    message.prefix.exclude.list: heartbeat      # not an event
+    # when_needed: stream normally; if the saved position is gone (no offsets, or slot invalidated and re-created),
+    # first re-read the outbox rows still retained. Consumers see duplicates; they are idempotent (SPEC §12).
+    snapshot.mode: when_needed
+    # Retention cleanup deletes rows; those deletes are not events.
+    skipped.operations: d,t
+    tombstones.on.delete: false
+    topic.creation.default.replication.factor: -1
+    topic.creation.default.partitions: 1
+    key.converter: org.apache.kafka.connect.json.JsonConverter
+    key.converter.schemas.enable: false
+    value.converter: org.apache.kafka.connect.json.JsonConverter
+    value.converter.schemas.enable: false
+---
+# Outbox retention: rows stay long enough for Debezium to re-read them after losing its position.
+apiVersion: batch/v1
+kind: CronJob
+metadata:
+  name: {{ $s }}-outbox-cleanup
+  namespace: {{ .Release.Namespace }}
+  labels: {{- include "service-db.labels" . | nindent 4 }}
+spec:
+  schedule: "17 3 * * *"
+  concurrencyPolicy: Forbid
+  successfulJobsHistoryLimit: 1
+  failedJobsHistoryLimit: 1
+  jobTemplate:
+    spec:
+      backoffLimit: 3
+      ttlSecondsAfterFinished: 86400
+      template:
+        spec:
+          restartPolicy: OnFailure
+          automountServiceAccountToken: false
+          securityContext: {runAsNonRoot: true, runAsUser: 26, seccompProfile: {type: RuntimeDefault}}
+          containers:
+            - name: cleanup
+              image: {{ .Values.images.postgres }}
+              command: [psql, -v, ON_ERROR_STOP=1, -c,
+                        "DELETE FROM outbox WHERE created_at < now() - interval '{{ .Values.outboxRetention }}'"]
+              env: {{- include "service-db.ownerEnv" . | nindent 16 }}
+              securityContext: {{ include "service-db.containerSecurity" . }}
+              resources:
+                requests: {cpu: 10m, memory: 32Mi}
+                limits: {memory: 64Mi}
+{{- end }}

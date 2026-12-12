@@ -1,22 +1,5 @@
 # Keycloak (one instance per cluster; the cluster's environment has its realm, e.g. shiftify-dev).
 # Cluster-specific settings (public hostname) are patched in clusters/<cluster>/keycloak.
-apiVersion: postgresql.cnpg.io/v1
-kind: Cluster
-metadata:
-  name: keycloak-db
-  namespace: platform
-spec:
-  instances: 1
-  imageCatalogRef: {apiGroup: postgresql.cnpg.io, kind: ClusterImageCatalog, name: postgresql, major: 18}
-  storage: {size: 1Gi}
-  bootstrap:
-    initdb: {database: keycloak, owner: keycloak}
-  postgresql:
-    parameters: {shared_buffers: 32MB, max_connections: "60"}
-  resources:
-    requests: {cpu: 50m, memory: 128Mi}
-    limits: {memory: 256Mi}
----
 apiVersion: k8s.keycloak.org/v2beta1
 kind: Keycloak
 metadata:
@@ -26,9 +9,10 @@ spec:
   instances: 1
   db:
     vendor: postgres
-    host: keycloak-db-rw
+    host: platform-db-rw        # platform/platform-db
     port: 5432
     database: keycloak
+    poolMaxSize: 30             # default 100; the server is shared
     usernameSecret: {name: keycloak-db-app, key: username}
     passwordSecret: {name: keycloak-db-app, key: password}
   http:

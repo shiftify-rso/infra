@@ -1,21 +1,4 @@
-# Apicurio Registry (schema registry for event JSON Schemas), stored in its own CNPG cluster.
-apiVersion: postgresql.cnpg.io/v1
-kind: Cluster
-metadata:
-  name: apicurio-db
-  namespace: platform
-spec:
-  instances: 1
-  imageCatalogRef: {apiGroup: postgresql.cnpg.io, kind: ClusterImageCatalog, name: postgresql, major: 18}
-  storage: {size: 1Gi}
-  bootstrap:
-    initdb: {database: apicurio, owner: apicurio}
-  postgresql:
-    parameters: {shared_buffers: 32MB, max_connections: "40"}
-  resources:
-    requests: {cpu: 50m, memory: 128Mi}
-    limits: {memory: 256Mi}
----
+# Apicurio Registry (schema registry for event JSON Schemas), stored in its own database on platform-db (platform/platform-db).
 apiVersion: registry.apicur.io/v1
 kind: ApicurioRegistry3
 metadata:
@@ -28,12 +11,17 @@ spec:
       type: postgresql
       sql:
         dataSource:
-          url: jdbc:postgresql://apicurio-db-rw:5432/apicurio
+          url: jdbc:postgresql://platform-db-rw:5432/apicurio
           username: apicurio
           password: {name: apicurio-db-app, key: password}
     env:
       - name: JAVA_OPTS_APPEND
         value: -XX:MaxRAMPercentage=70
+      # Connection pool; defaults 20 to 100, too many for a shared server.
+      - name: APICURIO_DATASOURCE_JDBC_MIN_SIZE
+        value: "2"
+      - name: APICURIO_DATASOURCE_JDBC_MAX_SIZE
+        value: "15"
     podTemplateSpec:
       spec:
         containers:

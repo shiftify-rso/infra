@@ -22,7 +22,7 @@ EOF
 show "Keycloak bootstrap admin (master)" platform keycloak-initial-admin username password
 show "shiftify-dev admin (role admin)" platform realm-shiftify-dev-users literal:admin admin-password
 show "shiftify-dev test (role employee)" platform realm-shiftify-dev-users literal:test test-password
-show "Postgres smoke-db (app user)" shiftify-dev smoke-db-app username password
+show "Postgres smoke (owner user)" shiftify-dev smoke-db-app username password
 
 cat <<EOF
 

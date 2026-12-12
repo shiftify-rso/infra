@@ -6,7 +6,7 @@
 # Consumers may see duplicates (they are idempotent). Usage: scripts/cdc-reset.sh <kafkaconnector name>
 source "$(dirname "$0")/lib.sh"
 
-name=${1:?usage: $0 <kafkaconnector name, e.g. smoke-db-outbox>}
+name=${1:?usage: $0 <kafkaconnector name, e.g. smoke-outbox>}
 cfg() { kc -n platform get kafkaconnector "$name" -o jsonpath="{.spec.config.$1}"; }
 slot=$(cfg 'slot\.name')
 host=$(cfg 'database\.hostname')                      # <cluster>-rw.<namespace>.svc
