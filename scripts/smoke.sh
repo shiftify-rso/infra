@@ -205,6 +205,19 @@ check_keycloak() {
   if [ -n "$TOKEN" ]; then ok "$name"; else bad "$name" "${resp:0:200}"; fi
 }
 
+# 5b. Services read the organization from the access token and refuse requests without it.
+check_org_id() {
+  local name="keycloak: access token has org_id (uuid)"
+  has platform keycloak.k8s.keycloak.org/keycloak || { skp "$name" "core profile not deployed"; return; }
+  [ -n "$TOKEN" ] || { skp "$name" "no token"; return; }
+  local payload claim
+  payload=$(cut -d. -f2 <<<"$TOKEN" | tr '_-' '/+')
+  while [ $((${#payload} % 4)) -ne 0 ]; do payload+='='; done   # JWTs drop the base64 padding
+  payload=$(base64 -d <<<"$payload" 2>/dev/null)
+  claim=$(grep -oE '"org_id":("[^"]*"|[^,}]*)' <<<"$payload")
+  if [[ $claim =~ ^\"org_id\":\"[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}\"$ ]]; then ok "$name"; else bad "$name" "${claim:-claim missing}"; fi
+}
+
 check_gateway() {
   has shiftify-dev httproute/echo || { skp "envoy: JWT enforced on /echo" "core profile not deployed"; return; }
   local code
@@ -236,6 +249,7 @@ check_cdc
 check_slots
 check_apicurio
 check_keycloak
+check_org_id
 check_gateway
 check_mailpit
 

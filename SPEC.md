@@ -63,6 +63,8 @@ Routes attach to the Gateway only from namespaces labelled `shiftify.io/gateway-
 
 JWT validation: issuer `http://localhost/auth/realms/shiftify-dev` (the public URL in the token), keys fetched in-cluster from Keycloak's JWKS endpoint. Audience checks are left to O-auth.
 
+**`org_id` claim (dev placeholder):** access tokens for `web` and `dev-cli` carry the user's organization as a single uuid string, from the user attribute `org_id`, which only admins may edit. Both dev users are in the same fixed organization. O-auth (auth service) decides the final claim design.
+
 ## Owned data
 - Realm bootstrap (`envs/<env>/realm/*.yaml`): realm, roles `admin`/`manager`/`employee`, clients `web` (public, PKCE; redirects to `http://localhost` and, for web's Vite dev server, `http://localhost:5173`) and `dev-cli` (dev only, password grant), users `admin` and `test` (dev only). Real users are created by `auth` at runtime.
 - The database servers `services-db` and `platform-db`. Their databases belong to the services, Keycloak and Apicurio.
@@ -155,7 +157,7 @@ The node total is what the machine pays. It includes the kubelet, containerd and
 3b. End to end CDC (profile `all`): a row the owner user inserts into `smoke`'s `outbox` table arrives on topic `smoke.public.outbox`.
 3c. Every replication slot is active and keeps its WAL.
 4. Apicurio stores and returns a JSON Schema.
-5. Keycloak issues a token to the `test` user of `shiftify-dev`.
+5. Keycloak issues a token to the `test` user of `shiftify-dev`, and the token contains `org_id` as a uuid.
 6. Envoy returns 401 on `/echo` without a token or with a tampered one, and 200 with a valid one.
 7. Mailpit's UI answers at `/mail`.
 
