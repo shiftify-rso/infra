@@ -36,6 +36,8 @@ spec:
               valueFrom: {secretKeyRef: {name: realm-shiftify-dev-users, key: admin-password}}
             - name: REALM_TEST_PASSWORD
               valueFrom: {secretKeyRef: {name: realm-shiftify-dev-users, key: test-password}}
+            - name: AUTH_PROVISIONER_SECRET
+              valueFrom: {secretKeyRef: {name: realm-shiftify-dev-clients, key: auth-provisioner-secret}}
             - {name: JAVA_TOOL_OPTIONS, value: "-XX:MaxRAMPercentage=75"}
           resources:
             requests: {cpu: 100m, memory: 256Mi}

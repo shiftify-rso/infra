@@ -1,11 +1,16 @@
 # Realm shiftify-dev, applied by keycloak-config-cli (realm-job.yaml) on every bring-up/sync.
-# Bootstrap only: realm, roles, clients for the smoke test and the web app, one admin and one test user.
-# The final realm/client/claim layout is O-auth (auth service spec); auth creates real users at runtime.
-# $(env:...) values come from the generated Secret realm-shiftify-dev-users (scripts/dev-secrets.sh).
+# Bootstrap only: realm, roles, clients for the smoke test, the web app and auth, one admin and one test user.
+# auth creates the real users at runtime (O-auth in auth's spec) and Keycloak emails their invites to Mailpit.
+# $(env:...) values come from the generated Secrets realm-shiftify-dev-users and -clients (scripts/dev-secrets.sh).
 realm: shiftify-dev
 displayName: Shiftify (dev)
 enabled: true
 registrationAllowed: false
+smtpServer:
+  host: mailpit.platform.svc
+  port: "1025"
+  from: noreply@shiftify.test
+  fromDisplayName: Shiftify
 roles:
   realm:
     - name: admin
@@ -40,9 +45,9 @@ userProfile:
       validations:
         length: {max: 255}
         person-name-prohibited-characters: {}
+    # Optional: Shiftify keeps one name per employee, which auth stores as firstName.
     - name: lastName
       displayName: ${lastName}
-      required: {roles: [user]}
       permissions: {view: [admin, user], edit: [admin, user]}
       validations:
         length: {max: 255}
@@ -57,6 +62,34 @@ userProfile:
         pattern:
           pattern: "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$"
           error-message: org_id must be a lowercase uuid
+    # Set by auth from employee.created and mapped into tokens (general SPEC §10). Admins only, like org_id.
+    - name: employee_id
+      displayName: Employee ID
+      multivalued: false
+      permissions: {view: [admin, user], edit: [admin]}
+      validations:
+        pattern:
+          pattern: "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$"
+          error-message: employee_id must be a lowercase uuid
+    - name: role
+      displayName: Shiftify role
+      multivalued: false
+      permissions: {view: [admin, user], edit: [admin]}
+      validations:
+        options: {options: [admin, manager, employee]}
+    - name: department_ids
+      displayName: Department IDs
+      multivalued: true
+      permissions: {view: [admin, user], edit: [admin]}
+      validations:
+        pattern:
+          pattern: "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$"
+          error-message: department_ids must be lowercase uuids
+    # auth's marker that the invite email for this user was sent (the employee.created event id).
+    - name: shiftify_invite_event_id
+      displayName: Invite event ID
+      multivalued: false
+      permissions: {view: [admin], edit: [admin]}
   groups:
     - name: user-metadata
       displayHeader: User metadata
@@ -85,6 +118,39 @@ clients:
           access.token.claim: "true"
           id.token.claim: "false"
           userinfo.token.claim: "false"
+      - name: employee_id
+        protocol: openid-connect
+        protocolMapper: oidc-usermodel-attribute-mapper
+        config:
+          user.attribute: employee_id
+          claim.name: employee_id
+          jsonType.label: String
+          multivalued: "false"
+          access.token.claim: "true"
+          id.token.claim: "false"
+          userinfo.token.claim: "false"
+      - name: role
+        protocol: openid-connect
+        protocolMapper: oidc-usermodel-attribute-mapper
+        config:
+          user.attribute: role
+          claim.name: role
+          jsonType.label: String
+          multivalued: "false"
+          access.token.claim: "true"
+          id.token.claim: "false"
+          userinfo.token.claim: "false"
+      - name: department_ids
+        protocol: openid-connect
+        protocolMapper: oidc-usermodel-attribute-mapper
+        config:
+          user.attribute: department_ids
+          claim.name: department_ids
+          jsonType.label: String
+          multivalued: "true"
+          access.token.claim: "true"
+          id.token.claim: "false"
+          userinfo.token.claim: "false"
   # Dev-only CLI client: password grant for the smoke test and curl. Never in staging/prod realms.
   - clientId: dev-cli
     name: Dev CLI (smoke test)
@@ -103,7 +169,55 @@ clients:
           access.token.claim: "true"
           id.token.claim: "false"
           userinfo.token.claim: "false"
+      - name: employee_id
+        protocol: openid-connect
+        protocolMapper: oidc-usermodel-attribute-mapper
+        config:
+          user.attribute: employee_id
+          claim.name: employee_id
+          jsonType.label: String
+          multivalued: "false"
+          access.token.claim: "true"
+          id.token.claim: "false"
+          userinfo.token.claim: "false"
+      - name: role
+        protocol: openid-connect
+        protocolMapper: oidc-usermodel-attribute-mapper
+        config:
+          user.attribute: role
+          claim.name: role
+          jsonType.label: String
+          multivalued: "false"
+          access.token.claim: "true"
+          id.token.claim: "false"
+          userinfo.token.claim: "false"
+      - name: department_ids
+        protocol: openid-connect
+        protocolMapper: oidc-usermodel-attribute-mapper
+        config:
+          user.attribute: department_ids
+          claim.name: department_ids
+          jsonType.label: String
+          multivalued: "true"
+          access.token.claim: "true"
+          id.token.claim: "false"
+          userinfo.token.claim: "false"
+  # auth: creates users, assigns their realm role and sends the invite email (client credentials).
+  - clientId: auth-provisioner
+    name: auth (user provisioning)
+    publicClient: false
+    secret: $(env:AUTH_PROVISIONER_SECRET)
+    serviceAccountsEnabled: true
+    standardFlowEnabled: false
+    directAccessGrantsEnabled: false
+    # Since Keycloak 26.8.2 the admin API needs this scope's audience; auth requests it with scope=kc-admin-api.
+    optionalClientScopes: [kc-admin-api]
 users:
+  - username: service-account-auth-provisioner
+    serviceAccountClientId: auth-provisioner
+    enabled: true
+    clientRoles:
+      realm-management: [manage-users, view-realm]
   - username: admin
     email: admin@shiftify.test
     firstName: Dev

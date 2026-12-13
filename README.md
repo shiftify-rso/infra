@@ -109,7 +109,7 @@ All services share the PostgreSQL server `services-db`; each has its own databas
 ```sh
 make smoke
 ```
-Checks (skipped when the profile doesn't include the component): a service user connects to its own database and is refused on another's; every database on both servers admits only its own users; service users have no extra rights; row-level security applies to the owner user; a Kafka topic round-trips a message; the Debezium PostgreSQL plugin is loaded in Connect; an outbox row arrives on Kafka through Debezium and all replication slots are healthy (profile `all`); Apicurio stores a schema; Keycloak issues a token for `test` that contains `org_id`; Envoy answers `/echo` with 401 without/with a tampered token and 200 with a valid one; Mailpit answers at `/mail`. Exit code 0 means all passed.
+Checks (skipped when the profile doesn't include the component): a service user connects to its own database and is refused on another's; every database on both servers admits only its own users; service users have no extra rights; row-level security applies to the owner user; a Kafka topic round-trips a message; the Debezium PostgreSQL plugin is loaded in Connect; an outbox row arrives on Kafka through Debezium and all replication slots are healthy (profile `all`); Apicurio stores a schema; Keycloak issues a token for `test` that contains `org_id`; `auth`'s client `auth-provisioner` gets a token and may read users and roles; Envoy answers `/echo` with 401 without/with a tampered token and 200 with a valid one; Mailpit answers at `/mail`. Exit code 0 means all passed.
 
 By hand:
 ```sh
@@ -176,7 +176,7 @@ scripts/                              cluster, down, smoke, mem, creds, dev-secr
 | `KEEP_REGISTRY` | `make down` keeps the registry | `0` |
 | `BASE_URL` | smoke test edge URL | `http://localhost` |
 
-Generated credentials (never in Git): `keycloak-initial-admin` (Keycloak operator), `<name>-db-app` and `<service>-db-debezium` (password Jobs in the cluster), `realm-shiftify-dev-users` (`scripts/dev-secrets.sh`). They change on every new cluster; `make creds` prints them.
+Generated credentials (never in Git): `keycloak-initial-admin` (Keycloak operator), `<name>-db-app` and `<service>-db-debezium` (password Jobs in the cluster), `realm-shiftify-dev-users`, `realm-shiftify-dev-clients` and its copy `shiftify-dev/auth-provisioner` for `auth` (`scripts/dev-secrets.sh`). They change on every new cluster; `make creds` prints them.
 
 ## Versions
 | Component | Version | Pinned in |

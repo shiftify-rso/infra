@@ -63,10 +63,12 @@ Routes attach to the Gateway only from namespaces labelled `shiftify.io/gateway-
 
 JWT validation: issuer `http://localhost/auth/realms/shiftify-dev` (the public URL in the token), keys fetched in-cluster from Keycloak's JWKS endpoint. Audience checks are left to O-auth.
 
-**`org_id` claim (dev placeholder):** access tokens for `web` and `dev-cli` carry the user's organization as a single uuid string, from the user attribute `org_id`, which only admins may edit. Both dev users are in the same fixed organization. O-auth (auth service) decides the final claim design.
+**Claims:** access tokens for `web` and `dev-cli` carry `org_id` (a uuid string), and for users created by `auth` also `employee_id`, `role` and `department_ids` (general SPEC §10). They come from user attributes that only admins may edit; the user profile declares them, since Keycloak drops undeclared attributes. Both dev users are in the same fixed organization and have only `org_id`.
+
+**Invites:** the realm sends email through Mailpit (`mailpit.platform.svc:1025`). `auth` uses the confidential client `auth-provisioner` (service account with `realm-management` roles `manage-users` and `view-realm`) to create users and send their password-setup email. Since Keycloak 26.8.2 the admin API also requires the token to carry the scope `kc-admin-api` (and the admin API audience it adds), so the client has that optional scope and `auth` requests it.
 
 ## Owned data
-- Realm bootstrap (`envs/<env>/realm/*.yaml`): realm, roles `admin`/`manager`/`employee`, clients `web` (public, PKCE; redirects to `http://localhost` and, for web's Vite dev server, `http://localhost:5173`) and `dev-cli` (dev only, password grant), users `admin` and `test` (dev only). Real users are created by `auth` at runtime.
+- Realm bootstrap (`envs/<env>/realm/*.yaml`): realm, roles `admin`/`manager`/`employee`, clients `web` (public, PKCE; redirects to `http://localhost` and, for web's Vite dev server, `http://localhost:5173`), `dev-cli` (dev only, password grant) and `auth-provisioner` (confidential, service account), users `admin` and `test` (dev only), the user profile and the SMTP server. Real users are created by `auth` at runtime.
 - The database servers `services-db` and `platform-db`. Their databases belong to the services, Keycloak and Apicurio.
 - The PostgreSQL image catalog (`ClusterImageCatalog postgresql`, PG 18).
 
@@ -93,6 +95,8 @@ Local only: a crashed platform pod is restarted by its operator or Deployment; d
 | `keycloak-initial-admin` | platform | Keycloak operator | realm Job (admin API) |
 | `keycloak-db-app`, `apicurio-db-app` | platform | Job `platform-db-credentials` | CNPG, Keycloak, Apicurio |
 | `realm-shiftify-dev-users` | platform | `scripts/dev-secrets.sh` | realm Job (user passwords), smoke test |
+| `realm-shiftify-dev-clients` | platform | `scripts/dev-secrets.sh` | realm Job (client secret of `auth-provisioner`) |
+| `auth-provisioner` (key `client-secret`) | shiftify-dev | `scripts/dev-secrets.sh`, copied from `realm-shiftify-dev-clients` | `auth`, smoke test |
 | `<service>-db-app`, `<service>-db-debezium` | `shiftify-<env>` | Job `<service>-db-credentials` in the service's chart | CNPG and the service; CNPG and Kafka Connect (via RBAC) |
 
 Per-cluster differences live in `clusters/<cluster>/` (kind: NodePort gateway, Keycloak hostname, metrics-server); per-environment objects in `envs/<env>/`. All versions are pinned (README → Versions).
@@ -141,7 +145,7 @@ Measured with `make mem` on 2026-12-12 with the shared Postgres servers, WSL2 wi
 | `events` | 3.8 GiB | 2.9 GiB | 3 min 40 s |
 | `all` | **5.8 GiB** | 4.5 GiB | 5 min 7 s |
 
-Largest pods (`all`): Kafka Connect 925 Mi, kube-apiserver 898 Mi (it grows with the number of CRDs), Keycloak 628 Mi, Kafka 478 Mi, Strimzi operator 258 Mi, Apicurio 213 Mi, Keycloak operator 207 Mi, Apicurio operator 187 Mi, Topic Operator 146 Mi, `platform-db` 112 Mi (limit 512 Mi), `services-db` 96 Mi (limit 1 Gi). Kafka Connect is close to its 1 Gi limit with two connectors: re-measure when `staff`'s connector is added, and raise the limit to 1.5 Gi if it is OOM-killed.
+Largest pods (`all`): Kafka Connect 925 Mi, kube-apiserver 898 Mi (it grows with the number of CRDs), Keycloak 628 Mi, Kafka 478 Mi, Strimzi operator 258 Mi, Apicurio 213 Mi, Keycloak operator 207 Mi, Apicurio operator 187 Mi, Topic Operator 146 Mi, `platform-db` 112 Mi (limit 512 Mi), `services-db` 96 Mi (limit 1 Gi). Kafka Connect is close to its 1 Gi limit: with three connectors (`smoke`, `smoke2`, `staff`) it stayed at 992 Mi through the staff and platform smoke tests, without restarts. Most of that is the heap Strimzi sizes at 75% of the limit, which the JVM keeps once grown. Raise the limit to 1.5 Gi if it is OOM-killed.
 
 The node total is what the machine pays. It includes the kubelet, containerd and page cache, so it is higher than the pod sum. Later phases add about 8 Spring services, the BFF and web (~3.5–4 GiB), plus RabbitMQ and observability (~1.5 GiB), for about 11–12 GiB with everything on. That fits 16 GB, but a dev normally runs a profile plus the services they work on.
 
@@ -158,6 +162,7 @@ The node total is what the machine pays. It includes the kubelet, containerd and
 3c. Every replication slot is active and keeps its WAL.
 4. Apicurio stores and returns a JSON Schema.
 5. Keycloak issues a token to the `test` user of `shiftify-dev`, and the token contains `org_id` as a uuid.
+5c. `auth-provisioner` gets a token with its client secret and may read the realm's users and roles.
 6. Envoy returns 401 on `/echo` without a token or with a tampered one, and 200 with a valid one.
 7. Mailpit's UI answers at `/mail`.
 
