@@ -68,7 +68,7 @@ JWT validation: issuer `http://localhost/auth/realms/shiftify-dev` (the public U
 **Invites:** the realm sends email through Mailpit (`mailpit.platform.svc:1025`). `auth` uses the confidential client `auth-provisioner` (service account with `realm-management` roles `manage-users` and `view-realm`) to create users and send their password-setup email. Since Keycloak 26.8.2 the admin API also requires the token to carry the scope `kc-admin-api` (and the admin API audience it adds), so the client has that optional scope and `auth` requests it.
 
 ## Owned data
-- Realm bootstrap (`envs/<env>/realm/*.yaml`): realm, roles `admin`/`manager`/`employee`, clients `web` (public, PKCE; redirects to `http://localhost` and, for web's Vite dev server, `http://localhost:5173`), `dev-cli` (dev only, password grant) and `auth-provisioner` (confidential, service account), users `admin` and `test` (dev only), the user profile and the SMTP server. Real users are created by `auth` at runtime.
+- Realm bootstrap (`envs/<env>/realm/*.yaml`): realm, roles `admin`/`manager`/`employee`, clients `web` (public, PKCE; redirects to `http://localhost` and, for web's Vite dev server, `http://localhost:5173`), `dev-cli` (dev only, password grant) and `auth-provisioner` (confidential, service account), users `admin` and `test` (dev only; `test` also has an `employee_id`, so it can use employee features, although staff has no such employee), the user profile and the SMTP server. Real users are created by `auth` at runtime.
 - The database servers `services-db` and `platform-db`. Their databases belong to the services, Keycloak and Apicurio.
 - The PostgreSQL image catalog (`ClusterImageCatalog postgresql`, PG 18).
 

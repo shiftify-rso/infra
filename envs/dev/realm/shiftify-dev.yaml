@@ -237,7 +237,12 @@ users:
     enabled: true
     emailVerified: true
     realmRoles: [employee]
-    attributes: {org_id: ["0b9f7c1e-5d3a-4e2b-9a41-6c8d2f7e1a35"]}
+    # An employee_id, as auth gives real employees, so 'test' can use employee features (e.g. availability).
+    # No such employee exists in staff.
+    attributes:
+      org_id: ["0b9f7c1e-5d3a-4e2b-9a41-6c8d2f7e1a35"]
+      employee_id: ["7d0c2f1e-4a8b-4e6f-9c3d-2b1a0e9f8c7d"]
+      role: [employee]
     credentials:
       - type: password
         value: $(env:REALM_TEST_PASSWORD)
