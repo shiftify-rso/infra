@@ -218,6 +218,24 @@ check_org_id() {
   if [[ $claim =~ ^\"org_id\":\"[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}\"$ ]]; then ok "$name"; else bad "$name" "${claim:-claim missing}"; fi
 }
 
+# 5c. auth's client gets a token and may read users and roles (it also creates users and sends invites).
+check_provisioner() {
+  local name="keycloak: auth-provisioner reads users and roles with its client secret"
+  has platform keycloak.k8s.keycloak.org/keycloak || { skp "$name" "core profile not deployed"; return; }
+  local secret resp token users roles
+  secret=$(secret_value shiftify-dev auth-provisioner client-secret 2>/dev/null)
+  resp=$(curl -sS -X POST "$BASE_URL/auth/realms/$REALM/protocol/openid-connect/token" \
+    --data-urlencode grant_type=client_credentials --data-urlencode client_id=auth-provisioner \
+    --data-urlencode scope=kc-admin-api --data-urlencode "client_secret=$secret" 2>&1)
+  token=$(sed -n 's/.*"access_token":"\([^"]*\)".*/\1/p' <<<"$resp")
+  [ -n "$token" ] || { bad "$name" "no token: ${resp:0:200}"; return; }
+  users=$(curl -s -o /dev/null -w '%{http_code}' -H "Authorization: Bearer $token" \
+    "$BASE_URL/auth/admin/realms/$REALM/users?max=1")
+  roles=$(curl -s -o /dev/null -w '%{http_code}' -H "Authorization: Bearer $token" \
+    "$BASE_URL/auth/admin/realms/$REALM/roles/employee")
+  if [ "$users $roles" = "200 200" ]; then ok "$name"; else bad "$name" "users $users, roles $roles"; fi
+}
+
 check_gateway() {
   has shiftify-dev httproute/echo || { skp "envoy: JWT enforced on /echo" "core profile not deployed"; return; }
   local code
@@ -250,6 +268,7 @@ check_slots
 check_apicurio
 check_keycloak
 check_org_id
+check_provisioner
 check_gateway
 check_mailpit
 

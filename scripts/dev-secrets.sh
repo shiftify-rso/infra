@@ -19,5 +19,20 @@ ensure_secret() { # ensure_secret <namespace> <name> <key>...
   info "secret $ns/$name created"
 }
 
+copy_secret() { # copy_secret <from ns> <from name> <from key> <to ns> <to name> <to key>
+  if kc -n "$4" get secret "$5" >/dev/null 2>&1; then
+    info "secret $4/$5 exists"
+    return
+  fi
+  local value
+  value=$(kc -n "$1" get secret "$2" -o jsonpath="{.data.$3}" | base64 -d)
+  kc -n "$4" create secret generic "$5" --from-literal="$6=$value" >/dev/null
+  kc -n "$4" label secret "$5" app.kubernetes.io/part-of=shiftify shiftify.io/generated=dev >/dev/null
+  info "secret $4/$5 created"
+}
+
 # Passwords for the users of the shiftify-dev realm (envs/dev/realm).
 ensure_secret platform realm-shiftify-dev-users admin-password test-password
+# Client secrets of the realm; auth reads its copy in shiftify-dev.
+ensure_secret platform realm-shiftify-dev-clients auth-provisioner-secret
+copy_secret platform realm-shiftify-dev-clients auth-provisioner-secret shiftify-dev auth-provisioner client-secret
