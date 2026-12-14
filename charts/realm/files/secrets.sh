@@ -40,8 +40,8 @@ ensure() { # ensure <namespace> <name> <key>...: a Secret with a new random valu
 copy() { # copy <from namespace> <from name> <from key> <to namespace> <to name> <to key>
   if exists "$4" "$5"; then rm -f /tmp/body; echo "secret $4/$5 exists, unchanged"; return; fi
   exists "$1" "$2" || { echo "secret $1/$2 is missing"; exit 1; }
-  # The API returns compact JSON; the value stays base64 and is passed on as data.
-  v=$(sed -n "s/.*\"data\":{[^}]*\"$3\":\"\([A-Za-z0-9+/=]*\)\".*/\1/p" /tmp/body)
+  # The API pretty-prints for curl, so whitespace goes first (base64 has none). The value stays base64.
+  v=$(tr -d ' \n\t' < /tmp/body | sed -n "s/.*\"data\":{[^}]*\"$3\":\"\([A-Za-z0-9+/=]*\)\".*/\1/p")
   rm -f /tmp/body
   [ -n "$v" ] || { echo "secret $1/$2 has no key $3"; exit 1; }
   create "$4" "$5" data "{\"$6\":\"$v\"}"

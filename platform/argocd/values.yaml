@@ -35,10 +35,11 @@ configs:
         end
       end
       return hs
+    # CNPG reports applied=false while the server is still starting, so false is not an error yet.
     resource.customizations.health.postgresql.cnpg.io_DatabaseRole: &cnpgApplied |
       hs = {status = "Progressing", message = "Waiting until CNPG applied it"}
       if obj.status ~= nil and obj.status.applied == true then hs.status = "Healthy"; hs.message = "" end
-      if obj.status ~= nil and obj.status.applied == false then hs.status = "Degraded"; hs.message = obj.status.message or "" end
+      if obj.status ~= nil and obj.status.applied == false and obj.status.message ~= nil then hs.message = obj.status.message end
       return hs
     resource.customizations.health.postgresql.cnpg.io_Database: *cnpgApplied
     resource.customizations.health.postgresql.cnpg.io_Publication: *cnpgApplied

@@ -1,13 +1,13 @@
 # infra
 
-Clusters, operators and platform configuration for Shiftify. Today this is the **local dev cluster**: kind + Tilt with PostgreSQL (CloudNativePG), Kafka (Strimzi, KRaft) + Kafka Connect with Debezium, Apicurio Registry, Keycloak, Envoy Gateway and Mailpit. AKS, OpenTofu and Argo CD follow (see [SPEC.md](SPEC.md)).
+Clusters, operators and platform configuration for Shiftify: PostgreSQL (CloudNativePG), Kafka (Strimzi, KRaft) + Kafka Connect with Debezium, Apicurio Registry, Keycloak, Envoy Gateway and Mailpit. Argo CD deploys them from this repo, both on the **local dev cluster** (kind, with Tilt for the services you work on) and on **prod AKS** (OpenTofu). See [SPEC.md](SPEC.md).
 
 Part of [Shiftify](https://github.com/shiftify-rso/shiftify). See the [general spec](https://github.com/shiftify-rso/shiftify/blob/main/docs/SPEC.md).
 
 | | |
 |---|---|
 | Tier | platform |
-| Owns | clusters, namespaces, operators, gateway, dev realm bootstrap |
+| Owns | clusters, namespaces, operators, gateway, realm bootstrap |
 | Spec | [SPEC.md](SPEC.md) |
 
 ## Status
@@ -16,7 +16,7 @@ Build plan Phase 0. The local part is done; the AKS part is in progress.
 | Area | State |
 |---|---|
 | Local cluster (kind 1.36 + local registry), one-command up/down | done |
-| Tilt profiles `core` / `events` / `all`, hook for service Tiltfiles | done |
+| Profiles `core` / `events` / `all`, hook for service Tiltfiles | done |
 | PostgreSQL (CloudNativePG): shared servers `services-db` and `platform-db`, one database and user per service | done |
 | Kafka KRaft (Strimzi) + Kafka Connect with Debezium PostgreSQL | done |
 | Apicurio Registry (operator, Postgres storage) | done |
@@ -26,10 +26,11 @@ Build plan Phase 0. The local part is done; the AKS part is in progress.
 | Smoke test, memory measurement | done (all profiles pass; `all` uses 5.8 GiB) |
 | Service database template (`charts/service-db`): generated passwords, access rules, RLS, outbox → Debezium → Kafka | done |
 | AKS cluster (OpenTofu): `make aks-up`, `aks-stop`, `aks-start`, `aks-down` | done |
-| Argo CD + Image Updater, prod env | next (Phase 0, AKS part) |
-| TLS + rate limiting at the edge (O-edge), CI for the Connect image | next |
+| Argo CD deploys the platform on kind and AKS (app of apps, `charts/apps`) | done |
+| Prod platform on AKS: realm `shiftify-prod`, HTTPS (Let's Encrypt), rate limit, Sealed Secrets | done |
+| Services on AKS through Argo CD, Image Updater | next (Phase 0, AKS part) |
 | RabbitMQ, KEDA | Phase 3 |
-| Observability, deny-all NetworkPolicies, Sealed Secrets, Kafka TLS/users | Phase 4 |
+| Observability, deny-all NetworkPolicies, Kafka TLS/users | Phase 4 |
 
 ## Prerequisites
 Linux or WSL2 with Docker. Give Docker/WSL2 at least **8 GB** for the full platform (`all` profile; see [Memory](#memory)) — on WSL2 set `memory=` in `%UserProfile%\.wslconfig`.
@@ -49,21 +50,32 @@ On macOS: `brew install kind kubectl helm tilt-dev/tap/tilt`.
 
 ## Bring-up
 ```sh
-make up                      # kind cluster + local registry + whole platform; Tilt UI at http://localhost:10350
+make up                      # kind cluster + local registry + Argo CD + whole platform; Tilt UI at http://localhost:10350
 make up PROFILE=core         # only what you need (profiles below)
-make ci                      # same, headless: returns when everything is ready (~3–5 min, depends on your network)
+make ci                      # same, headless: returns when everything is ready
 make creds                   # URLs and generated passwords
+make argocd-ui               # Argo CD UI at http://localhost:8081
 ```
 `make up` only ever talks to the kube context `kind-shiftify`. Re-running it is safe.
 
+### Argo CD
+Argo CD deploys the platform from this repo on **GitHub**, on kind exactly as on AKS (SPEC decision 3): `make up` installs Argo CD with Helm and one root app ([`charts/apps`](charts/apps)), which creates one Argo CD app per component and syncs them in waves. Tilt then only runs the services you load, and waits for the platform under the old resource names.
+
+By default Argo CD follows `main`. **To test an infra change on kind, push your branch** and point Argo CD at it:
+```sh
+git push -u origin my-branch
+make up ARGO_REVISION=my-branch       # Argo CD picks up new pushes within a minute
+```
+Local edits that aren't pushed have no effect. Argo CD also undoes `kubectl edit` on what it manages (self-heal); change the files instead.
+
 ### Profiles
-| Profile | Groups (Tilt labels) | Contents |
+| Profile | Groups | Contents |
 |---|---|---|
-| `core` | cluster, postgres, identity, edge, mail, dev | metrics-server, CNPG, shared Postgres servers, Keycloak + realm, Envoy Gateway + echo, Mailpit, template test databases |
-| `events` | cluster, postgres, events | CNPG, shared Postgres servers, Strimzi, Kafka, Kafka Connect (Debezium), Apicurio |
+| `core` | cluster, postgres, identity, edge, mail, dev | Sealed Secrets, metrics-server, CNPG, shared Postgres servers, Keycloak + realm, Envoy Gateway + rate limit + echo, Mailpit, template test databases |
+| `events` | cluster, postgres, events | Sealed Secrets, metrics-server, CNPG, shared Postgres servers, Strimzi, Kafka, Kafka Connect (Debezium), Apicurio |
 | `all` (default) | everything | |
 
-Combine with `make up PROFILE="core events"` (same as `all`).
+Combine with `make up PROFILE="core events"` (same as `all`). The groups are the `group` of each app in [`charts/apps/values.yaml`](charts/apps/values.yaml). Switching to a smaller profile deletes the apps that drop out, with their data.
 
 ### Plugging in a service
 Each service repo can ship its own `Tiltfile`; the platform loads it on request:
@@ -74,7 +86,7 @@ The service Tiltfile is found at `../services/<name>/Tiltfile` (`../bff`, `../we
 - deploy into namespace `shiftify-dev`, label its resources with the service name;
 - declare its database in its own chart (→ [Service database](#service-database)) and pass the rendered chart through `service_db()` from [`tilt/service_db.Tiltfile`](tilt/service_db.Tiltfile), which puts the steps in order. The service's own resource depends on `<service>-db-ready`;
 - validate JWTs with **both** `spring.security.oauth2.resourceserver.jwt.jwk-set-uri: http://keycloak-service.platform.svc:8080/auth/realms/shiftify-dev/protocol/openid-connect/certs` and `issuer-uri: http://localhost/auth/realms/shiftify-dev`. Never use `issuer-uri` alone: inside a pod `localhost` is the pod itself, so OIDC discovery fails at startup. With both set, Spring fetches keys from the internal URL and uses `issuer-uri` only to check the `iss` claim. The organization is in the access token's `org_id` claim (a uuid; in dev both users have the same one);
-- depend on platform resources by name: `services-db`, `keycloak`, `realm-shiftify-dev`, `kafka`, `kafka-connect`, `apicurio`, `gateway` (Kafka ones need the `events` profile);
+- depend on platform resources by name: `services-db`, `keycloak`, `realm-shiftify-dev`, `kafka`, `kafka-connect`, `apicurio`, `gateway`, `gateway-ready`, `mailpit` (Kafka ones need the `events` profile). Each waits until Argo CD reports that part of the platform healthy;
 - expose HTTP through an `HTTPRoute` on Gateway `platform/shiftify` with a JWT `SecurityPolicy` like [`envs/dev/echo`](envs/dev/echo). The exception is `web`: a static app on the public route `/`, since it must load before the user has a token. It has no database and no server side; it needs only the `core` profile.
 
 ### Service database
@@ -141,7 +153,7 @@ Plan for about 1 GiB more per Spring service you add.
 make down                    # deletes the cluster and the registry; all data is gone
 make down KEEP_REGISTRY=1    # keep the registry (and its image cache)
 ```
-Stopping Tilt (Ctrl-C) leaves everything running; `tilt down` removes the platform but keeps the cluster.
+Stopping Tilt (Ctrl-C) leaves everything running; `tilt down` removes the services Tilt started. The platform belongs to Argo CD and stays until `make down`.
 
 ## Azure account
 The cluster runs on a student subscription, and we move to the next teammate's when the credit runs out. To prepare yours:
@@ -183,27 +195,31 @@ Then set `kubernetes_version` in `tofu/prod/main.tf` to the new minor; `make aks
 ## Layout
 ```
 Makefile, Tiltfile, versions.env      entry points and pinned versions
-clusters/kind/                        kind config + kind-only overrides (NodePort gateway, Keycloak hostname, metrics-server)
-clusters/aks/                         (later) AKS overrides
+clusters/<cluster>/apps.yaml          root app values: environment, public URL (the only place it is set)
+clusters/kind/                        kind config + kind-only overrides (NodePort gateway, Mailpit route, metrics-server)
+clusters/aks/                         AKS overrides (load balancer, HTTPS, blocked admin paths, cert-manager)
 tofu/modules/, tofu/prod/             OpenTofu: AKS cluster and public IP for prod
 platform/<component>/                 cluster-agnostic base: chart values or kustomize manifests
+charts/apps/                          root Argo CD app: one Application per component, with versions and sync waves
+charts/realm/                         the environment's realm (keycloak-config-cli) and its generated secrets
 charts/service-db/                    template for a service's database, copied into each service's chart
 tilt/service_db.Tiltfile              orders those database objects under Tilt
-envs/dev/                             the dev environment: namespace, services-db, realm, echo + JWT policy
-envs/prod/                            (later) the prod environment on AKS
-scripts/                              cluster, down, smoke, mem, creds, dev-secrets, cdc-reset, azure-setup, aks
+envs/dev/                             the dev environment: namespace, services-db, realm values, echo + JWT policy
+envs/prod/                            the prod environment on AKS: namespace, services-db, realm values
+scripts/                              cluster, argocd, down, smoke, mem, creds, cdc-reset, azure-setup, aks, aks-admin, sealing-key
 ```
 
 ## Configuration
 | Variable | Purpose | Default |
 |---|---|---|
 | `PROFILE` | profiles to start (`core`, `events`, `all`) | `all` |
+| `ARGO_REVISION` | infra branch, tag or commit Argo CD deploys (must be pushed) | `main` |
 | `SERVICES` | service Tiltfiles to load | — |
 | `SHIFTIFY_ROOT` | where service repos live | `..` |
 | `KEEP_REGISTRY` | `make down` keeps the registry | `0` |
 | `BASE_URL` | smoke test edge URL | `http://localhost` |
 
-Generated credentials (never in Git): `keycloak-initial-admin` (Keycloak operator), `<name>-db-app` and `<service>-db-debezium` (password Jobs in the cluster), `realm-shiftify-dev-users`, `realm-shiftify-dev-clients` and its copy `shiftify-dev/auth-provisioner` for `auth` (`scripts/dev-secrets.sh`). They change on every new cluster; `make creds` prints them.
+Generated credentials (never in Git): `keycloak-initial-admin` (Keycloak operator), `<name>-db-app` and `<service>-db-debezium` (password Jobs in the cluster), `realm-shiftify-dev-users`, `realm-shiftify-dev-clients` and its copy `shiftify-dev/auth-provisioner` for `auth` (the realm chart's secrets Job), `argocd-initial-admin-secret` (Argo CD). They change on every new cluster; `make creds` prints them.
 
 ## Versions
 | Component | Version | Pinned in |
@@ -234,7 +250,8 @@ Bump a version in one PR per component and run `make down ci smoke`. For Keycloa
 | Pods `Pending`, `OOMKilled`, or the node very slow | not enough memory for the profile: raise the WSL2/Docker limit or use `PROFILE=core` / `PROFILE=events` |
 | `too many open files` / pods crash on start | raise inotify limits: `sudo sysctl fs.inotify.max_user_instances=512 fs.inotify.max_user_watches=524288` |
 | Keycloak login page says "HTTPS required" | use `http://localhost`, not the machine's IP |
-| `realm-shiftify-dev` Job failing | it waits for Keycloak; check its log in the Tilt UI. After editing `envs/dev/realm/shiftify-dev.yaml` Tilt re-runs it |
+| A platform part doesn't come up | `make argocd-ui`: the app's events and logs. Commits must be pushed, and `ARGO_REVISION` must name that branch |
+| `realm-shiftify-dev` Job failing | it waits for Keycloak; see the `realm` app in the Argo CD UI. It runs again on every change of `charts/realm` or `envs/dev/realm.yaml` |
 | Envoy returns 500/`Jwks remote fetch is failed` | Keycloak not ready yet or the realm Job hasn't run; wait and retry |
 | A service's events stop, connector shows `RUNNING` | its replication slot may be lost: `make smoke` reports it, `scripts/cdc-reset.sh <service>-outbox` recovers it |
 | Docker Hub `toomanyrequests` | `docker login` (pull rate limits apply to anonymous pulls) |
