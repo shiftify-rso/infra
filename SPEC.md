@@ -3,7 +3,7 @@
 ## Purpose
 - **Tier:** platform (general SPEC §10)
 - **Responsibility:** the clusters Shiftify runs on: operators, shared platform components, per-environment namespaces, the edge gateway, and how a developer runs all of it locally.
-- **Status:** Phase 0, local part (kind). AKS, OpenTofu, Argo CD, RabbitMQ, KEDA, observability, NetworkPolicies and Sealed Secrets come later (build plan).
+- **Status:** Phase 0: local part (kind) done; AKS cluster (OpenTofu) done. Argo CD, the prod platform, RabbitMQ, KEDA, observability, NetworkPolicies and Sealed Secrets come later (build plan).
 
 ## Resolved open decisions
 | ID | Choice | Why |
@@ -36,7 +36,7 @@
 | Environment | Cluster | Namespace | Hostname | Realm |
 |---|---|---|---|---|
 | dev | kind (`kind-shiftify`), one per developer | `shiftify-dev` | `http://localhost` | `shiftify-dev` |
-| prod | AKS (later) | `shiftify-prod` | AKS DNS label (O-edge) | `shiftify-prod` |
+| prod | AKS | `shiftify-prod` | AKS DNS label (O-edge) | `shiftify-prod` |
 
 One environment per cluster, with the same platform layout on both (§12): operators, Kafka and Keycloak in their namespaces, one database per service on a shared server, one realm. Service charts have `values-dev.yaml` and `values-prod.yaml` only. Argo CD Image Updater deploys every new `main` image to prod; a freeze before grading is a PR here that pins image digests and pauses Image Updater (`envs/prod`).
 
@@ -113,6 +113,17 @@ Per-cluster differences live in `clusters/<cluster>/` (kind: NodePort gateway, K
 
 **TODO Phase 4:** an admission policy that rejects service charts whose `DatabaseRole` asks for more than the table above. Until then PR review has to catch it.
 
+## AKS cluster
+| # | Decision | Why |
+|---|---|---|
+| A1 | OpenTofu in `tofu/` with modules (`aks`, `public-ip`) and one root per environment (`tofu/prod`). State in Azure Storage; the backend, subscription, region and node size come from `.env.azure` (`make azure-setup`), never from Git. HCL stays Terraform-compatible | The repo is public; a teammate's account works without code changes |
+| A2 | AKS free tier, Kubernetes 1.36, 2 x `Standard_E2as_v4` in zone 1 | Student quota: 6 vCPUs per region, 4 per VM family. One zone, so a disk (zonal) can reattach to the other node. Zone 2 is blocked for this size on student subscriptions |
+| A3 | Azure CNI Overlay with Cilium as data plane and NetworkPolicy engine | Microsoft's current default; enforces the Phase 4 NetworkPolicies with no extra pods of ours; kubenet is being retired |
+| A4 | Ephemeral OS disks, 48 GiB, in the VM's 50 GiB local cache | Free, faster, and they don't use the 4 data disk slots per node |
+| A5 | No automatic upgrades. By hand: scale to 1 node, upgrade (one surge node), scale back to 2 (README → AKS). Node OS updates in place (`Unmanaged`) | The VM family quota (4 vCPUs) has no room for a third node, and AKS allows `max unavailable` only on user pools, not on our one system pool. During an upgrade only one node runs, so pods with disks go down (Disk budget): never before grading |
+| A6 | Static Standard public IP with DNS label `shiftify-rso`, in resource group `shiftify-prod`; the cluster identity gets Network Contributor on it | One stable hostname (O-edge) that survives stop/start; the node resource group belongs to AKS |
+| A7 | No monitoring add-ons (Container Insights, Managed Prometheus), no Azure Policy | Cost; observability is our own stack (Phase 4) |
+
 ## Disk budget
 At most **8** data disks on AKS (2 nodes x 4). One per stateful pod:
 
@@ -125,7 +136,7 @@ At most **8** data disks on AKS (2 nodes x 4). One per stateful pod:
 | Prometheus | set later | 4 |
 | Loki | set later | 4 |
 
-That is **6 of 8**. Anything else that wants a disk (a second replica, Grafana, Alertmanager) comes out of the remaining 2. Each node takes only 4, so the pods with disks must also spread over both nodes.
+That is **6 of 8**. Anything else that wants a disk (a second replica, Grafana, Alertmanager) comes out of the remaining 2. Each node takes only 4, so the pods with disks must also spread over both nodes. During a node upgrade only one node runs, so at most 4 of them can be up (A5). OS disks are ephemeral and don't count.
 
 ## Dev/prod gaps
 Known differences between kind and AKS, accepted for Phase 0: no TLS on kind; NodePort + port mapping instead of a cloud load balancer; local-path disks instead of Azure disks; single replicas; Kafka without TLS/SCRAM users yet; solver function as a container (Phase 3); applied by Tilt instead of Argo CD (until the Argo step).

@@ -12,6 +12,22 @@ REGISTRY_PORT=5001
 
 kc() { kubectl --context "$CONTEXT" "$@"; }
 
+# Prod AKS (scripts/aks.sh). Its scripts run kubectl only through aks_kc, after check_aks_context.
+AKS_CONTEXT=aks-shiftify
+AKS_RESOURCE_GROUP=${AKS_RESOURCE_GROUP:-shiftify-prod}
+AKS_CLUSTER=${AKS_CLUSTER:-shiftify}
+aks_kc() { kubectl --context "$AKS_CONTEXT" "$@"; }
+
+check_aks_context() { # the context must exist and point at this subscription's cluster, not an old or a teammate's one
+  local cluster server fqdn
+  cluster=$(kubectl config view -o jsonpath="{.contexts[?(@.name=='$AKS_CONTEXT')].context.cluster}")
+  [ -n "$cluster" ] || die "kube context $AKS_CONTEXT is missing: run 'make aks-start'"
+  server=$(kubectl config view -o jsonpath="{.clusters[?(@.name=='$cluster')].cluster.server}")
+  fqdn=$(az aks show -g "$AKS_RESOURCE_GROUP" -n "$AKS_CLUSTER" --query fqdn -o tsv 2>/dev/null) \
+    || die "no cluster $AKS_CLUSTER in resource group $AKS_RESOURCE_GROUP of the active subscription"
+  [ "$server" = "https://$fqdn:443" ] || die "kube context $AKS_CONTEXT points at $server, not at $fqdn: run 'make aks-start'"
+}
+
 info() { printf '==> %s\n' "$*"; }
 warn() { printf 'warning: %s\n' "$*" >&2; }
 die() { printf 'error: %s\n' "$*" >&2; exit 1; }

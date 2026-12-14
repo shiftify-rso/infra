@@ -6,7 +6,7 @@ PROFILE  ?= all
 SERVICES ?=
 TILT_ARGS = $(foreach p,$(PROFILE),--profile=$(p)) $(foreach s,$(SERVICES),--services=$(s))
 
-.PHONY: help cluster up ci smoke mem creds down azure-setup azure-check
+.PHONY: help cluster up ci smoke mem creds down azure-setup azure-check aks-plan aks-apply aks-up aks-stop aks-start aks-down aks-status
 
 help:
 	@grep -E '^[a-z-]+:.*## ' $(MAKEFILE_LIST) | awk -F':.*## ' '{printf "  %-12s %s\n", $$1, $$2}'
@@ -37,3 +37,24 @@ azure-setup: ## prepare your Azure student account (instructions first, then set
 
 azure-check: ## report whether your Azure account is ready; changes nothing
 	@scripts/azure-setup.sh --check
+
+aks-plan: ## prod AKS: show what aks-up would change (saves the plan; changes nothing)
+	@scripts/aks.sh plan
+
+aks-apply: ## prod AKS: apply the plan saved by aks-plan (asks first)
+	@scripts/aks.sh apply
+
+aks-up: ## prod AKS: create or update the cluster (shows the plan and asks first)
+	@scripts/aks.sh up
+
+aks-stop: ## prod AKS: stop the cluster; run it whenever you are done
+	@scripts/aks.sh stop
+
+aks-start: ## prod AKS: start the stopped cluster and fetch its kube context
+	@scripts/aks.sh start
+
+aks-down: ## prod AKS: destroy the cluster (asks; ALL DATA IS LOST)
+	@scripts/aks.sh down
+
+aks-status: ## prod AKS: power state, nodes and hostname
+	@scripts/aks.sh status
