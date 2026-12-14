@@ -3,13 +3,13 @@
 ## Purpose
 - **Tier:** platform (general SPEC §10)
 - **Responsibility:** the clusters Shiftify runs on: operators, shared platform components, per-environment namespaces, the edge gateway, and how a developer runs all of it locally.
-- **Status:** Phase 0: local part (kind) done; AKS cluster (OpenTofu) done. Argo CD, the prod platform, RabbitMQ, KEDA, observability, NetworkPolicies and Sealed Secrets come later (build plan).
+- **Status:** Phase 0: local part (kind) done; AKS cluster (OpenTofu) done; Argo CD deploys the platform on both, prod platform on AKS done. Services on AKS and Image Updater are next; RabbitMQ, KEDA, observability and NetworkPolicies come later (build plan).
 
 ## Resolved open decisions
 | ID | Choice | Why |
 |---|---|---|
 | O-tenant | **Plan, not built.** Namespace `shiftify-prod-<org>` per tenant (`shiftify-dev-<org>` on kind) for tenant-scoped config, Secrets, ResourceQuota and NetworkPolicy; services stay pooled in `shiftify-<env>`. Onboarding = a templated set of those objects (Helm/kustomize) applied by Argo CD. Demo tenants: two orgs in prod | Matches §1 pooled tenancy; isolation of data stays with RLS, the namespace holds what differs per tenant |
-| O-edge | **Plan, not built.** One public hostname (Azure public IP DNS label), path routing as on kind; HTTPS listener with a cert-manager + Let's Encrypt (HTTP-01) certificate; Envoy Gateway `BackendTrafficPolicy` rate limit per client IP on `/api` and `/graphql`. Not public on AKS: Mailpit UI (its route exists only in `clusters/kind`; port-forward instead) and Keycloak's admin console and master realm (block `/auth/admin` and `/auth/realms/master` at the gateway; port-forward for admin work) | A DNS label gives exactly one hostname, which is why kind also uses one host + paths. Only login, token and JWKS endpoints need to be public |
+| O-edge | One public hostname (Azure public IP DNS label), path routing as on kind; HTTPS listener with a cert-manager + Let's Encrypt (HTTP-01) certificate; Envoy Gateway global rate limit (counters in a Redis without disk) of 20 requests per second per client IP on `/api` and `/graphql`, applied before JWT validation; the load balancer keeps the client IP (`externalTrafficPolicy: Local`). Plain HTTP serves only ACME challenges and a redirect to HTTPS (routes from namespace `edge`). Not public on AKS: Mailpit UI (its route exists only in `clusters/kind`; port-forward instead) and Keycloak's admin console and master realm (block `/auth/admin` and `/auth/realms/master` at the gateway; port-forward for admin work) | A DNS label gives exactly one hostname, which is why kind also uses one host + paths. Only login, token and JWKS endpoints need to be public |
 | O-events (part) | Outbox recovery: the connector uses `snapshot.mode: when_needed` and outbox rows are kept 7 days (cleanup `CronJob`), so after a lost replication slot `scripts/cdc-reset.sh` re-sends them. | Keeps §12's at-least-once promise when a slot is invalidated; the cost is duplicates, which idempotent consumers already handle |
 | O-events (topics) | Each service declares its topics as `KafkaTopic` resources in its own chart (namespace `platform`), named `<service>.<entity>.v1`, e.g. `staff.employee.v1`. Only infra's smoke services let Connect create theirs (`<service>.public.outbox`) | Partitions and retention are in Git, and a new service needs no infra PR (same idea as decision 13) |
 | O-observe | Open | Out of scope for Phase 0 |
@@ -17,15 +17,15 @@
 ## Local platform decisions (Phase 0)
 | # | Decision | Why |
 |---|---|---|
-| 1 | `make` targets wrap small scripts: kind + local registry, then Tilt | One command up/down; the smoke test and memory check run without the Tilt UI |
-| 2 | Helm charts rendered by Tilt's `helm()` (= `helm template`); operators without a chart (Keycloak, Apicurio) vendored in `platform/*-operator/upstream` and applied via kustomize | Same rendering Argo CD uses; the same chart + values files become Argo CD sources. Vendoring makes bring-up reproducible and bumps reviewable |
-| 3 | No Argo CD locally yet. In the Argo/AKS step, Argo CD takes over the platform layer on kind and Tilt keeps only the services being worked on | Free place to build and debug the Argo setup before AKS |
+| 1 | `make` targets wrap small scripts: kind + local registry, Argo CD, then Tilt for the services | One command up/down; the smoke test and memory check run without the Tilt UI |
+| 2 | Upstream Helm charts with values from `platform/` or `clusters/`; operators without a chart (Keycloak, Apicurio) vendored in `platform/*-operator/upstream` and applied via kustomize | Vendoring makes bring-up reproducible and bumps reviewable |
+| 3 | Argo CD deploys the platform on kind and AKS alike: Helm installs Argo CD, and one root app (`charts/apps`, app of apps) renders an Application per component with sync waves, chart versions and per-cluster values (`clusters/<cluster>/apps.yaml`). Argo CD reads GitHub; infra devs test a pushed branch with `ARGO_REVISION`. Tilt runs only services, and its old platform resource names wait for the Argo CD apps. No ingress for Argo CD (port-forward) | One way to deploy on both clusters, so kind is where the Argo setup is debugged. Service Tiltfiles keep working unchanged |
 | 4 | One host, `http://localhost`, routed by path; no TLS on kind | Same shape as the single AKS hostname; `localhost` is a browser secure context (Keycloak JS needs Web Crypto) |
-| 5 | Realm as code with **keycloak-config-cli** (a Job that makes the realm match a YAML file, creating or updating) | Works the same on kind and AKS and updates in place, so realm changes never require re-creating the realm (and losing users) |
+| 5 | Realm as code with **keycloak-config-cli** (a Job that makes the realm match a YAML file, creating or updating), rendered by one Helm chart (`charts/realm`) for both environments; `devOnly` adds the `dev-cli` client and the fixed users | Works the same on kind and AKS and updates in place, so realm changes never require re-creating the realm (and losing users). One template, so dev and prod can't drift; keycloak-config-cli can't merge several files into one realm |
 | 6 | Namespaces: one per operator, `platform` for shared components, one for the environment (below) | The same layout on kind and AKS; only the environment name differs |
-| 7 | Dev credentials generated at bring-up into Secrets; operators generate their own; `make creds` prints them. A gitignored `.env` is added only when the first external key (holidays API) arrives | Nothing secret in Git; same "generated into a Secret" idea as on AKS |
+| 7 | Realm secrets (client secret of `auth-provisioner`, dev user passwords) generated in the cluster by the realm chart's Job, like the database passwords; operators generate their own; `make creds` prints the dev ones. Values from outside (holidays API key) will be SealedSecrets | Nothing secret in Git, the same on kind and AKS |
 | 8 | Profiles `core`, `events`, `all`; every JVM container has a memory limit and sizes its heap as a percentage of it (`MaxRAMPercentage`, or the operator's own percentage), never `-Xmx` | Devs start only what they need; heaps follow limits |
-| 9 | Kafka Connect image = `platform/kafka-connect-image/Dockerfile` (Strimzi Kafka image + Debezium PostgreSQL plugin, checksum-pinned). Tilt builds it locally; CI builds it to GHCR for AKS | Same image everywhere, through the normal image pipeline (scan, SBOM, sign) |
+| 9 | Kafka Connect image = `platform/kafka-connect-image/Dockerfile` (Strimzi Kafka image + Debezium PostgreSQL plugin, checksum-pinned). CI (`.github/workflows/kafka-connect-image.yml`) builds it to GHCR on every change on `main`; kind and AKS pull the same digest | Same image everywhere, through the normal image pipeline (scan, SBOM, sign) |
 | 10 | Apicurio Registry via its operator (`ApicurioRegistry3`), storage in PostgreSQL | Declarative like the rest of the platform; SQL is the storage Apicurio recommends for production |
 | 11 | Two shared CNPG servers, the same on kind and AKS: `services-db` (namespace `shiftify-<env>`, one database and owner user per service) and `platform-db` (namespace `platform`, Keycloak and Apicurio). Replaces one server per service | The Azure student quota gives 2 nodes with 4 data disks each (→ Disk budget). Services stay separated by database, user and `REVOKE CONNECT` (R3); they share the server's memory, WAL and restarts |
 | 12 | Kubernetes **1.36** on kind; AKS uses the same minor | Middle of the AKS-supported range in Dec 2026 |
@@ -46,7 +46,11 @@ One environment per cluster, with the same platform layout on both (§12): opera
 | `cnpg-system` | CloudNativePG operator |
 | `strimzi-system` | Strimzi cluster operator (watches all namespaces) |
 | `apicurio-system` | Apicurio Registry operator (watches `platform`) |
-| `envoy-gateway-system` | Envoy Gateway controller and the Envoy proxy pods |
+| `envoy-gateway-system` | Envoy Gateway controller, the Envoy proxy pods, the rate limit service and its Redis |
+| `argocd` | Argo CD (installed by `scripts/argocd.sh`, not by itself) |
+| `sealed-secrets` | Sealed Secrets controller and its sealing key |
+| `cert-manager` | cert-manager (AKS only) |
+| `edge` | AKS only: the TLS certificate and the plain-HTTP routes (ACME challenges, redirect to HTTPS) |
 | `platform` | Gateway `shiftify`; Kafka `kafka` (KRaft, Topic Operator); KafkaConnect `connect`; `platform-db`; Apicurio `apicurio`; Keycloak operator, `keycloak`; Mailpit; realm Jobs |
 | `shiftify-<env>` | Services and `services-db`; dev also has `echo` and the template's test services `smoke` and `smoke2` (databases only) |
 | `kube-system` | metrics-server (kind only; AKS has it built in) |
@@ -58,17 +62,22 @@ Routes attach to the Gateway only from namespaces labelled `shiftify.io/gateway-
 |---|---|---|
 | `/auth` | Keycloak (`keycloak-service.platform:8080`, `http-relative-path=/auth`) | public |
 | `/mail` | Mailpit UI | kind only (route in `clusters/kind/gateway`) |
+| `/auth/admin`, `/auth/realms/master` | 404 at the gateway | AKS only (`clusters/aks/gateway/blocked.yaml`); admin work through a port-forward |
 | `/echo` | sample echo service (dev) | JWT (`SecurityPolicy echo-jwt`) |
 | `/`, `/graphql`, `/api/<service>/v1` | web, bff, services (Phase 1+) | JWT on API routes |
 
-JWT validation: issuer `http://localhost/auth/realms/shiftify-dev` (the public URL in the token), keys fetched in-cluster from Keycloak's JWKS endpoint. Audience checks are left to O-auth.
+JWT validation: issuer `<public URL>/auth/realms/shiftify-<env>` (the public URL in the token: `http://localhost` on kind, `https://shiftify-rso.austriaeast.cloudapp.azure.com` on AKS), keys fetched in-cluster from Keycloak's JWKS endpoint. Audience checks are left to O-auth.
 
-**Claims:** access tokens for `web` and `dev-cli` carry `org_id` (a uuid string), and for users created by `auth` also `employee_id`, `role` and `department_ids` (general SPEC §10). They come from user attributes that only admins may edit; the user profile declares them, since Keycloak drops undeclared attributes. Both dev users are in the same fixed organization and have only `org_id`.
+**Public URL:** set only in `clusters/<cluster>/apps.yaml` (`publicUrl`). The root app passes it to Keycloak's hostname, the realm's web client, and on AKS to the HTTPS listener and the certificate. `scripts/argocd.sh` checks the AKS value against the public IP's DNS name.
+
+**Rate limit:** 20 requests per second per client IP on `/api` and on `/graphql` (`platform/gateway/rate-limit.yaml`), then 429.
+
+**Claims:** access tokens for `web` and `dev-cli` carry `org_id` (a uuid string), and for users created by `auth` also `employee_id`, `role` and `department_ids` (general SPEC §10). They come from user attributes that only admins may edit; the user profile declares them, since Keycloak drops undeclared attributes. Both dev users are in the same fixed organization and have only `org_id`. Prod has no fixed users: `make aks-admin` creates an organization (new `org_id`) and its first admin (attributes `org_id`, `role=admin`, realm role `admin`, temporary password); the smoke test's organization and admin come from `scripts/aks-admin.sh smoke`.
 
 **Invites:** the realm sends email through Mailpit (`mailpit.platform.svc:1025`). `auth` uses the confidential client `auth-provisioner` (service account with `realm-management` roles `manage-users` and `view-realm`) to create users and send their password-setup email. Since Keycloak 26.8.2 the admin API also requires the token to carry the scope `kc-admin-api` (and the admin API audience it adds), so the client has that optional scope and `auth` requests it.
 
 ## Owned data
-- Realm bootstrap (`envs/<env>/realm/*.yaml`): realm, roles `admin`/`manager`/`employee`, clients `web` (public, PKCE; redirects to `http://localhost` and, for web's Vite dev server, `http://localhost:5173`), `dev-cli` (dev only, password grant) and `auth-provisioner` (confidential, service account), users `admin` and `test` (dev only; `test` also has an `employee_id`, so it can use employee features, although staff has no such employee), the user profile and the SMTP server. Real users are created by `auth` at runtime.
+- Realm bootstrap (`charts/realm`, values `envs/<env>/realm.yaml`): realm, roles `admin`/`manager`/`employee`, clients `web` (public, PKCE; redirects to the public URL and on kind also web's Vite dev server `http://localhost:5173`), `dev-cli` (dev only, password grant) and `auth-provisioner` (confidential, service account), users `admin` and `test` (dev only; `test` also has an `employee_id`, so it can use employee features, although staff has no such employee), the user profile and the SMTP server (Mailpit in both environments). Real users are created by `auth` at runtime.
 - The database servers `services-db` and `platform-db`. Their databases belong to the services, Keycloak and Apicurio.
 - The PostgreSQL image catalog (`ClusterImageCatalog postgresql`, PG 18).
 
@@ -94,12 +103,16 @@ Local only: a crashed platform pod is restarted by its operator or Deployment; d
 |---|---|---|---|
 | `keycloak-initial-admin` | platform | Keycloak operator | realm Job (admin API) |
 | `keycloak-db-app`, `apicurio-db-app` | platform | Job `platform-db-credentials` | CNPG, Keycloak, Apicurio |
-| `realm-shiftify-dev-users` | platform | `scripts/dev-secrets.sh` | realm Job (user passwords), smoke test |
-| `realm-shiftify-dev-clients` | platform | `scripts/dev-secrets.sh` | realm Job (client secret of `auth-provisioner`) |
-| `auth-provisioner` (key `client-secret`) | shiftify-dev | `scripts/dev-secrets.sh`, copied from `realm-shiftify-dev-clients` | `auth`, smoke test |
+| `realm-shiftify-dev-users` | platform | realm chart's secrets Job (dev only) | realm Job (user passwords), smoke test |
+| `realm-shiftify-<env>-clients` | platform | realm chart's secrets Job | realm Job (client secret of `auth-provisioner`) |
+| `auth-provisioner` (key `client-secret`) | `shiftify-<env>` | realm chart's secrets Job, copied from `realm-shiftify-<env>-clients` | `auth`, smoke test |
+| `realm-shiftify-prod-smoke` | platform | `scripts/aks-admin.sh smoke` | AKS smoke test (login of `smoke-admin`) |
+| `argocd-initial-admin-secret` | argocd | Argo CD | Argo CD UI (port-forward) |
+| sealing key (`sealed-secrets-key*`) | sealed-secrets | Sealed Secrets controller, or restored by `scripts/sealing-key.sh` | decrypting SealedSecrets; backed up to the team vault |
+| `shiftify-tls` | edge | cert-manager (Let's Encrypt) | HTTPS listener (AKS) |
 | `<service>-db-app`, `<service>-db-debezium` | `shiftify-<env>` | Job `<service>-db-credentials` in the service's chart | CNPG and the service; CNPG and Kafka Connect (via RBAC) |
 
-Per-cluster differences live in `clusters/<cluster>/` (kind: NodePort gateway, Keycloak hostname, metrics-server); per-environment objects in `envs/<env>/`. All versions are pinned (README → Versions).
+Per-cluster differences live in `clusters/<cluster>/` (kind: NodePort gateway, Mailpit route, metrics-server; AKS: load balancer, HTTPS, blocked admin paths, cert-manager); per-environment objects and values in `envs/<env>/`. All versions are pinned (README → Versions).
 
 ## Database access
 | User | Rights |
@@ -123,6 +136,11 @@ Per-cluster differences live in `clusters/<cluster>/` (kind: NodePort gateway, K
 | A5 | No automatic upgrades. By hand: scale to 1 node, upgrade (one surge node), scale back to 2 (README → AKS). Node OS updates in place (`Unmanaged`) | The VM family quota (4 vCPUs) has no room for a third node, and AKS allows `max unavailable` only on user pools, not on our one system pool. During an upgrade only one node runs, so pods with disks go down (Disk budget): never before grading |
 | A6 | Static Standard public IP with DNS label `shiftify-rso`, in resource group `shiftify-prod`; the cluster identity gets Network Contributor on it | One stable hostname (O-edge) that survives stop/start; the node resource group belongs to AKS |
 | A7 | No monitoring add-ons (Container Insights, Managed Prometheus), no Azure Policy | Cost; observability is our own stack (Phase 4) |
+| A8 | `make aks-platform` installs Argo CD and the root app on AKS; Argo CD deploys `main` (decision 3). OpenTofu only creates Azure resources | Same path as kind; nothing in the cluster is applied by hand |
+| A9 | HTTPS with cert-manager and Let's Encrypt (HTTP-01 through the Gateway). Issuers `letsencrypt-staging` and `letsencrypt`; the Certificate names one (`clusters/aks/gateway/tls.yaml`). Testing uses staging | Production allows 5 certificates per hostname a week |
+| A10 | Sealed Secrets controller with one sealing key per cluster (no 30-day key renewal). `scripts/sealing-key.sh` backs it up to a file outside the repo (for the team vault) and restores it into a new cluster before Argo CD starts the controller | A rebuilt cluster can decrypt the SealedSecrets in Git; with a single key one backup stays complete |
+| A11 | Pods with a data disk carry `shiftify.io/disk: "true"` and prefer nodes without another such pod (soft anti-affinity over all namespaces). CNPG `Cluster`s are never pruned or deleted by Argo CD (`Delete=false,Prune=false`), nor are the AKS namespaces | 4 disks per node (Disk budget); deleting a Cluster deletes its disk |
+| A12 | CPU: small requests and no CPU limits on everything of ours; memory limits as everywhere | CPU is the tight resource on 2 x 2 vCPUs; limits would only throttle |
 
 ## Disk budget
 At most **8** data disks on AKS (2 nodes x 4). One per stateful pod:
@@ -139,7 +157,7 @@ At most **8** data disks on AKS (2 nodes x 4). One per stateful pod:
 That is **6 of 8**. Anything else that wants a disk (a second replica, Grafana, Alertmanager) comes out of the remaining 2. Each node takes only 4, so the pods with disks must also spread over both nodes. During a node upgrade only one node runs, so at most 4 of them can be up (A5). OS disks are ephemeral and don't count.
 
 ## Dev/prod gaps
-Known differences between kind and AKS, accepted for Phase 0: no TLS on kind; NodePort + port mapping instead of a cloud load balancer; local-path disks instead of Azure disks; single replicas; Kafka without TLS/SCRAM users yet; solver function as a container (Phase 3); applied by Tilt instead of Argo CD (until the Argo step).
+Known differences between kind and AKS, accepted for Phase 0: no TLS (and no cert-manager) on kind; NodePort + port mapping instead of a cloud load balancer; local-path disks instead of Azure disks; single replicas; Kafka without TLS/SCRAM users yet; solver function as a container (Phase 3); Keycloak's admin console public on kind; services from Tilt on kind, from Argo CD on AKS.
 
 ## Notes
 - Strimzi, Keycloak and Apicurio already create NetworkPolicies for their own pods. In particular, Kafka Connect's REST port only admits the Strimzi operator. The deny-all baseline comes in Phase 4.

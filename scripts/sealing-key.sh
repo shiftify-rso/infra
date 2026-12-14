@@ -9,26 +9,23 @@ NS=sealed-secrets
 LABEL=sealedsecrets.bitnami.com/sealed-secrets-key
 CONTROLLER=sealed-secrets-controller
 
-case ${2:-} in
+CLUSTER=${2:-}
+case $CLUSTER in
   kind) cluster_exists || die "no kind cluster"; KCTX=$CONTEXT ;;
   aks) load_env; check_azure; check_aks_context; KCTX=$AKS_CONTEXT ;;
   *) die "usage: $0 backup|restore kind|aks <file>" ;;
 esac
 FILE=${3:-}
-[ -n "$FILE" ] || die "usage: $0 ${1:-backup} $2 <file>"
+[ -n "$FILE" ] || die "usage: $0 ${1:-backup} $CLUSTER <file>"
 k() { kubectl --context "$KCTX" "$@"; }
 
-outside_repos() { # the file must not be inside this repo or the shiftify root repo (they are public)
-  local dir abs top
+outside_repos() { # the file must not be inside any git work tree (the repos are public; a stray `git add` is enough)
+  local dir top
   dir=$(cd "$(dirname "$FILE")" 2>/dev/null && pwd -P) || die "folder of $FILE does not exist"
-  abs="$dir/$(basename "$FILE")"
-  for top in "$INFRA_DIR" "$(cd "$INFRA_DIR/.." && pwd -P)"; do
-    if git -C "$top" rev-parse --is-inside-work-tree >/dev/null 2>&1; then
-      top=$(git -C "$top" rev-parse --show-toplevel)
-      case $abs in "$top"/*) die "$FILE is inside the git repo $top; save it outside any repo" ;; esac
-    fi
-  done
-  FILE=$abs
+  if top=$(git -C "$dir" rev-parse --show-toplevel 2>/dev/null); then
+    die "$FILE is inside the git repo $top; save it outside any repo"
+  fi
+  FILE="$dir/$(basename "$FILE")"
 }
 
 backup() {
@@ -73,7 +70,7 @@ restore() {
     restored=$(grep -c '^kind: Secret' "$FILE")
     if [ "$total" -gt "$restored" ]; then
       warn "the cluster also has $((total - restored)) key(s) of its own (it was started before the restore)."
-      warn "New seals use the newest key, so back up again: scripts/sealing-key.sh backup $2 <new file>"
+      warn "New seals use the newest key, so back up again: scripts/sealing-key.sh backup $CLUSTER <new file>"
     fi
   else
     info "restored; the controller will use the key(s) when it starts (make aks-platform)"
