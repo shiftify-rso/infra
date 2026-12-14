@@ -144,7 +144,7 @@ Measured idle on WSL2 (details in [SPEC.md → Memory](SPEC.md#memory)):
 |---|---|---|
 | `core` | 2.8 GiB | ~4 min |
 | `events` | 3.8 GiB | ~4 min |
-| `all` | 7.5 GiB | ~12 min |
+| `all` | 7.2 GiB | ~6 min |
 
 Plan for about 1 GiB more per Spring service you add.
 

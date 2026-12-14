@@ -154,7 +154,7 @@ At most **8** data disks on AKS (2 nodes x 4). One per stateful pod:
 | Prometheus | set later | 4 |
 | Loki | set later | 4 |
 
-That is **6 of 8**. Anything else that wants a disk (a second replica, Grafana, Alertmanager) comes out of the remaining 2. Each node takes only 4, so the pods with disks must also spread over both nodes. During a node upgrade only one node runs, so at most 4 of them can be up (A5). OS disks are ephemeral and don't count.
+That is **6 of 8**. Anything else that wants a disk (a second replica, Grafana, Alertmanager) comes out of the remaining 2. Each node takes only 4, so the pods with disks must also spread over both nodes: they carry the label `shiftify.io/disk: "true"` and avoid nodes that already run one (A11). Argo CD, the rate limit's Redis and Mailpit have no disk. During a node upgrade only one node runs, so at most 4 of them can be up (A5). OS disks are ephemeral and don't count.
 
 ## Dev/prod gaps
 Known differences between kind and AKS, accepted for Phase 0: no TLS (and no cert-manager) on kind; NodePort + port mapping instead of a cloud load balancer; local-path disks instead of Azure disks; single replicas; Kafka without TLS/SCRAM users yet; solver function as a container (Phase 3); Keycloak's admin console public on kind; services from Tilt on kind, from Argo CD on AKS.
@@ -166,13 +166,13 @@ Known differences between kind and AKS, accepted for Phase 0: no TLS (and no cer
   - Strimzi 1.x can mount connector plugins from an OCI image volume (`KafkaConnect.spec.plugins`) instead of a custom image. That is worth revisiting once ImageVolume is confirmed on AKS.
 
 ## Memory
-Measured with `make mem` on 2026-12-12 with the shared Postgres servers, WSL2 with 16 GB / 12 CPUs, idle after bring-up. Each profile started on a fresh cluster.
+Measured with `make mem` on 2026-12-12 with the shared Postgres servers, WSL2 with 16 GB / 12 CPUs, idle after bring-up. Each profile started on a fresh cluster. `all` measured again on 2026-12-14 with Argo CD (418 Mi of it; the API server also grows with Argo CD's and Sealed Secrets' CRDs); `core` and `events` are from before Argo CD and now need about 0.5–1 GiB more.
 
 | Profile | Node total (`docker stats`) | Sum of pods (`kubectl top`) | Bring-up (`make ci`) |
 |---|---|---|---|
 | `core` | 2.8 GiB | 2.0 GiB | 3 min 56 s |
 | `events` | 3.8 GiB | 2.9 GiB | 3 min 40 s |
-| `all` | **5.8 GiB** | 4.5 GiB | 5 min 7 s |
+| `all` | **7.2 GiB** | 5.5 GiB | 5 min 59 s |
 
 Largest pods (`all`): Kafka Connect 925 Mi, kube-apiserver 898 Mi (it grows with the number of CRDs), Keycloak 628 Mi, Kafka 478 Mi, Strimzi operator 258 Mi, Apicurio 213 Mi, Keycloak operator 207 Mi, Apicurio operator 187 Mi, Topic Operator 146 Mi, `platform-db` 112 Mi (limit 512 Mi), `services-db` 96 Mi (limit 1 Gi). Kafka Connect is close to its 1 Gi limit: with three connectors (`smoke`, `smoke2`, `staff`) it stayed at 992 Mi through the staff and platform smoke tests, without restarts. Most of that is the heap Strimzi sizes at 75% of the limit, which the JVM keeps once grown. Raise the limit to 1.5 Gi if it is OOM-killed.
 
