@@ -164,7 +164,7 @@ make aks-start      # start again and refresh the kube context (about 5 min)
 make aks-status     # power state, nodes, hostname
 make aks-down       # destroy the cluster: asks you to type its name. ALL DATA IS LOST
 ```
-Scripts that use the cluster check that the kube context `aks-shiftify` points at this subscription's cluster, not at an old or a teammate's one.
+Scripts that use the cluster check that the kube context `aks-shiftify` points at this subscription's cluster, not at an old or a teammate's one. They add that context without making it the current one, so plain `kubectl` and Tilt keep targeting kind. **The kubeconfig then holds an admin key to prod: never share or commit it.** If it leaks, rotate it with `az aks rotate-certs -g shiftify-prod -n shiftify` (the cluster restarts for about 30 minutes and every old kubeconfig stops working), then run `make aks-start` to fetch the new one.
 
 **Costs** (Dec 2026 prices): about **€6.70 a day running** (nodes €6.00, load balancer about €0.50, two public IPs €0.22) and about €0.25–0.75 a day stopped. Ephemeral OS disks cost nothing, and stop with the VMs. The student credit lasts for roughly 13 running days, so **never leave the cluster running**.
 

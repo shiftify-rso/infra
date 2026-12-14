@@ -59,15 +59,22 @@ cluster_state() { # prints Running, Stopped, or nothing when there is no cluster
   az aks show -g "$AKS_RESOURCE_GROUP" -n "$AKS_CLUSTER" --query powerState.code -o tsv 2>/dev/null || true
 }
 
-fetch_context() { # writes kube context $AKS_CONTEXT and checks that it points at this cluster
+fetch_context() { # adds kube context $AKS_CONTEXT, keeps the current context, checks it points at this cluster
   require kubectl "$MIN_KUBECTL" kubectl version --client
   # Merged with kubectl, because az fails on a kubeconfig without clusters (as kind leaves it after make down).
   local config=${KUBECONFIG:-$HOME/.kube/config}; config=${config%%:*}
   local tmp; tmp=$(mktemp -d); chmod 700 "$tmp"
-  az aks get-credentials -g "$AKS_RESOURCE_GROUP" -n "$AKS_CLUSTER" --context "$AKS_CONTEXT" --file "$tmp/aks" >/dev/null
+  az aks get-credentials -g "$AKS_RESOURCE_GROUP" -n "$AKS_CLUSTER" --context "$AKS_CONTEXT" --file "$tmp/aks" >/dev/null 2>&1
   mkdir -p "$(dirname "$config")"; touch "$config"
-  kubectl config delete-context "$AKS_CONTEXT" >/dev/null 2>&1 || true
-  (umask 077; KUBECONFIG="$tmp/aks:$config" kubectl config view --flatten > "$tmp/merged")
+  local current; current=$(kubectl --kubeconfig "$config" config current-context 2>/dev/null || true)
+  kubectl --kubeconfig "$config" config delete-context "$AKS_CONTEXT" >/dev/null 2>&1 || true
+  (umask 077; KUBECONFIG="$config:$tmp/aks" kubectl config view --flatten > "$tmp/merged")
+  # Never make prod the default: plain kubectl and Tilt keep targeting whatever they did before (or nothing).
+  if [ -n "$current" ]; then
+    kubectl --kubeconfig "$tmp/merged" config use-context "$current" >/dev/null
+  else
+    kubectl --kubeconfig "$tmp/merged" config unset current-context >/dev/null
+  fi
   mv "$tmp/merged" "$config"; chmod 600 "$config"; rm -rf "$tmp"
   check_aks_context
 }
