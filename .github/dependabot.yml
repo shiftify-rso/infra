@@ -1,0 +1,9 @@
+# Weekly update PRs for the workflow actions (AGENTS.md → CI). Charts, images and the Connect image's
+# base and Debezium plugin are pinned by hand (README → Versions).
+version: 2
+updates:
+  - package-ecosystem: github-actions
+    directory: /
+    schedule: {interval: weekly}
+    groups:
+      actions: {patterns: ['*']}
