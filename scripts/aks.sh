@@ -64,11 +64,22 @@ fetch_context() { # adds kube context $AKS_CONTEXT, keeps the current context, c
   # Merged with kubectl, because az fails on a kubeconfig without clusters (as kind leaves it after make down).
   local config=${KUBECONFIG:-$HOME/.kube/config}; config=${config%%:*}
   local tmp; tmp=$(mktemp -d); chmod 700 "$tmp"
-  az aks get-credentials -g "$AKS_RESOURCE_GROUP" -n "$AKS_CLUSTER" --context "$AKS_CONTEXT" --file "$tmp/aks" >/dev/null 2>&1
+  az aks get-credentials -g "$AKS_RESOURCE_GROUP" -n "$AKS_CLUSTER" --context "$AKS_CONTEXT" --file "$tmp/aks" >/dev/null
   mkdir -p "$(dirname "$config")"; touch "$config"
   local current; current=$(kubectl --kubeconfig "$config" config current-context 2>/dev/null || true)
+  # Drop the old entries with the same names (after rotate-certs, aks-down + aks-up or an account switch),
+  # and list the new file first: on a name clash kubectl keeps the first file's entry.
+  local name old_cluster old_user
+  old_cluster=$(kubectl --kubeconfig "$config" config view -o jsonpath="{.contexts[?(@.name=='$AKS_CONTEXT')].context.cluster}" 2>/dev/null || true)
+  old_user=$(kubectl --kubeconfig "$config" config view -o jsonpath="{.contexts[?(@.name=='$AKS_CONTEXT')].context.user}" 2>/dev/null || true)
   kubectl --kubeconfig "$config" config delete-context "$AKS_CONTEXT" >/dev/null 2>&1 || true
-  (umask 077; KUBECONFIG="$config:$tmp/aks" kubectl config view --flatten > "$tmp/merged")
+  for name in $old_cluster $(kubectl --kubeconfig "$tmp/aks" config view -o jsonpath='{.clusters[*].name}'); do
+    kubectl --kubeconfig "$config" config delete-cluster "$name" >/dev/null 2>&1 || true
+  done
+  for name in $old_user $(kubectl --kubeconfig "$tmp/aks" config view -o jsonpath='{.users[*].name}'); do
+    kubectl --kubeconfig "$config" config delete-user "$name" >/dev/null 2>&1 || true
+  done
+  (umask 077; KUBECONFIG="$tmp/aks:$config" kubectl config view --flatten > "$tmp/merged")
   # Never make prod the default: plain kubectl and Tilt keep targeting whatever they did before (or nothing).
   if [ -n "$current" ]; then
     kubectl --kubeconfig "$tmp/merged" config use-context "$current" >/dev/null
