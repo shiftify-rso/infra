@@ -27,7 +27,8 @@ Build plan Phase 0. The local part is done; the AKS part is in progress.
 | Service database template (`charts/service-db`): generated passwords, access rules, RLS, outbox → Debezium → Kafka | done |
 | AKS cluster (OpenTofu): `make aks-up`, `aks-stop`, `aks-start`, `aks-down` | done |
 | Argo CD + Image Updater, prod env | next (Phase 0, AKS part) |
-| TLS + rate limiting at the edge (O-edge), CI for the Connect image | next |
+| CI for the Connect image: `ghcr.io/shiftify-rso/kafka-connect:<git sha>`, scanned, SBOM, signed | done |
+| TLS + rate limiting at the edge (O-edge) | next |
 | RabbitMQ, KEDA | Phase 3 |
 | Observability, deny-all NetworkPolicies, Sealed Secrets, Kafka TLS/users | Phase 4 |
 
@@ -215,7 +216,7 @@ Generated credentials (never in Git): `keycloak-initial-admin` (Keycloak operato
 | curl (password Jobs) | 8.23.0 | `charts/service-db/values.yaml`, `platform/platform-db/credentials.yaml` |
 | Strimzi | 1.3.1 | `versions.env` |
 | Kafka | 4.3.2 (KRaft) | `platform/kafka/*.yaml`, Connect Dockerfile |
-| Debezium PostgreSQL connector | 3.7.1.Final (sha256) | `platform/kafka-connect-image/Dockerfile` |
+| Debezium PostgreSQL connector | 3.7.1.Final (sha256) | `platform/kafka-connect-image/Dockerfile` (CI: `.github/workflows/kafka-connect-image.yml`) |
 | Apicurio Registry + operator | 3.3.6 | `versions.env` → vendored by `scripts/vendor.sh` into `platform/apicurio-operator/upstream/` |
 | Keycloak + operator | 26.8.2 | `versions.env` → vendored by `scripts/vendor.sh` into `platform/keycloak-operator/upstream/` |
 | keycloak-config-cli | 6.6.0 (for Keycloak 26.8) | `envs/dev/realm/realm-job.yaml` |
