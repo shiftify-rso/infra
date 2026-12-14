@@ -28,3 +28,7 @@ patches:
                   - name: APICURIO_OPERATOR_WATCHED_NAMESPACES
                     value: platform
                     valueFrom: null
+                # Small CPU request, no CPU limit (SPEC A12); upstream asks for 100m and caps at 200m.
+                resources:
+                  requests: {cpu: 20m}
+                  limits: {cpu: null}

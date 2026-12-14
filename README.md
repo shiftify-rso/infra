@@ -33,7 +33,7 @@ Build plan Phase 0. The local part is done; the AKS part is in progress.
 | Observability, deny-all NetworkPolicies, Kafka TLS/users | Phase 4 |
 
 ## Prerequisites
-Linux or WSL2 with Docker. Give Docker/WSL2 at least **8 GB** for the full platform (`all` profile; see [Memory](#memory)) — on WSL2 set `memory=` in `%UserProfile%\.wslconfig`.
+Linux or WSL2 with Docker. Give Docker/WSL2 at least **10 GB** for the full platform (`all` profile; see [Memory](#memory)) — on WSL2 set `memory=` in `%UserProfile%\.wslconfig`.
 
 | Tool | Version | Install (Linux x86_64 / WSL2) |
 |---|---|---|
@@ -144,7 +144,7 @@ Measured idle on WSL2 (details in [SPEC.md → Memory](SPEC.md#memory)):
 |---|---|---|
 | `core` | 2.8 GiB | ~4 min |
 | `events` | 3.8 GiB | ~4 min |
-| `all` | 5.8 GiB | ~5 min |
+| `all` | 7.5 GiB | ~12 min |
 
 Plan for about 1 GiB more per Spring service you add.
 
@@ -178,7 +178,7 @@ make aks-down       # destroy the cluster: asks you to type its name. ALL DATA I
 ```
 Scripts that use the cluster check that the kube context `aks-shiftify` points at this subscription's cluster, not at an old or a teammate's one. They add that context without making it the current one, so plain `kubectl` and Tilt keep targeting kind. **The kubeconfig then holds an admin key to prod: never share or commit it.** If it leaks, rotate it with `az aks rotate-certs -g shiftify-prod -n shiftify` (the cluster restarts for about 30 minutes and every old kubeconfig stops working), then run `make aks-start` to fetch the new one.
 
-**Costs** (Dec 2026 prices): about **€6.70 a day running** (nodes €6.00, load balancer about €0.50, two public IPs €0.22) and about €0.25–0.75 a day stopped. Ephemeral OS disks cost nothing, and stop with the VMs. The student credit lasts for roughly 13 running days, so **never leave the cluster running**.
+**Costs** (Dec 2026 prices): about **€6.70 a day running** (nodes €6.00, load balancer about €0.50, two public IPs €0.22) and about €0.25–0.75 a day stopped. Ephemeral OS disks cost nothing, and stop with the VMs. The platform's three Standard SSD data disks (Disk budget) cost about €0.05 a day together, also while stopped. The student credit lasts for roughly 13 running days, so **never leave the cluster running**.
 
 **Upgrades: by hand only, never before a demo or grading.** An upgrade replaces each node with a new one, but the vCPU quota (4 per VM family) has no room for a third node, and AKS doesn't allow "one node down at a time" on our only (system) node pool. So shrink to one node first:
 ```sh
@@ -190,7 +190,44 @@ Then set `kubernetes_version` in `tofu/prod/main.tf` to the new minor; `make aks
 
 **Stop and start** re-create the node VMs (the OS disks are ephemeral): data disks reattach, images are pulled again, and node names change.
 
-**Switching accounts:** before the credit runs out, back up what can't be regenerated (Sealed Secrets key, data you want to keep) and run `make aks-down` on the old account. The teammate then runs `make azure-setup` (new `.env.azure`, new state storage) and `make aks-up`. Each account has its own state, so nothing is copied between them. The hostname is free again once the old IP is deleted.
+### Platform on AKS
+```sh
+make aks-start                 # if stopped
+make aks-platform              # Argo CD + the platform from main; waits until every app is healthy (~15 min the first time)
+make aks-key-backup FILE=~/shiftify-sealing-key.yaml   # once per new cluster: the Sealed Secrets key, for the team vault
+make aks-admin                 # once per organization: its first admin (temporary password, changed at first login)
+make aks-argocd-ui             # Argo CD UI at http://localhost:8081
+make aks-stop                  # when you're done
+```
+Argo CD on AKS follows `main` (never a branch): what is merged is deployed within a minute. Debug on kind first (`make up ARGO_REVISION=<branch>`).
+
+The public URL is `https://shiftify-rso.austriaeast.cloudapp.azure.com`, set only in [`clusters/aks/apps.yaml`](clusters/aks/apps.yaml). Behind it:
+- `/auth`: Keycloak, realm `shiftify-prod` (no `dev-cli` client, no fixed users). Its admin console, admin API and the master realm answer 404 at the gateway. For admin work: `kubectl --context aks-shiftify -n platform port-forward svc/keycloak-service 8080`, then http://localhost:8080/auth/admin/ with the bootstrap admin from Secret `platform/keycloak-initial-admin`.
+- Mailpit (the realm's mail server) has no route: `kubectl --context aks-shiftify -n platform port-forward svc/mailpit 8025`, then http://localhost:8025/mail/.
+- Plain HTTP only redirects to HTTPS. `/api` and `/graphql` allow 20 requests per second per client IP, then 429.
+
+**TLS:** cert-manager gets a Let's Encrypt certificate for the hostname. The Certificate in [`clusters/aks/gateway/tls.yaml`](clusters/aks/gateway/tls.yaml) names the issuer: `letsencrypt-staging` (browsers don't trust it; use it while testing) or `letsencrypt` (production, at most 5 certificates for the hostname a week). Change `issuerRef.name` in a PR; cert-manager replaces the certificate. Stop and start keep the certificate; `aks-down` + `aks-up` needs a new one.
+
+**First admin:** prod has no fixed users. `make aks-admin` creates a new organization (a new `org_id`) and its admin: you type the email, the name and a temporary password (hidden). Keep the password in the team vault; Keycloak asks for a new one at the first login. Everyone else is invited by that admin through the app (`auth` sends the email; read it in Mailpit). The smoke test has its own organization and admin (`scripts/aks-admin.sh smoke aks`), whose password is only in Secret `platform/realm-shiftify-prod-smoke`.
+
+### Sealed Secrets
+Values that come from outside the cluster (e.g. an API key) go into Git as SealedSecrets, encrypted for one cluster's sealing key; database passwords and client secrets are generated in the cluster instead. Seal with [`kubeseal`](https://github.com/bitnami-labs/sealed-secrets#kubeseal):
+```sh
+kubectl create secret generic <name> -n <namespace> --from-literal=key=value --dry-run=client -o yaml \
+  | kubeseal --context aks-shiftify --controller-namespace sealed-secrets -o yaml > <file>.yaml
+```
+The cluster has one sealing key and never renews it, so one backup stays complete. **Without it, no SealedSecret in Git can be decrypted on a new cluster.** After every new cluster run `make aks-key-backup FILE=<path outside any repo>`, put the file in the team vault and delete your copy. The script never prints the key and refuses paths inside a git repo. On a new cluster restore it **before** `make aks-platform`: `make aks-key-restore FILE=<file>`. If the controller already made its own key, the script says so; back up again then.
+
+### Switching accounts
+Before the credit runs out, back up what can't be regenerated: the sealing key (already in the vault) and data you want to keep. Run `make aks-down` on the old account. The teammate then runs:
+```sh
+make azure-setup                    # new .env.azure and state storage in their subscription
+make aks-up
+make aks-key-restore FILE=<sealing key from the vault>
+make aks-platform
+make aks-admin                      # the admins again: users and data don't move with the cluster
+```
+Each account has its own state, so nothing is copied between them. The hostname is free again once the old IP is deleted; in another region it changes, and so must `publicUrl` in `clusters/aks/apps.yaml` (`make aks-platform` refuses to run until it matches).
 
 ## Layout
 ```

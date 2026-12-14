@@ -8,10 +8,10 @@ SERVICES ?=
 TILT_ARGS = $(foreach p,$(PROFILE),--profile=$(p)) $(foreach s,$(SERVICES),--services=$(s))
 export PROFILE ARGO_REVISION
 
-.PHONY: help cluster platform argocd-ui up ci smoke mem creds down azure-setup azure-check aks-plan aks-apply aks-up aks-stop aks-start aks-down aks-status aks-platform aks-argocd-ui
+.PHONY: help cluster platform argocd-ui up ci smoke mem creds down azure-setup azure-check aks-plan aks-apply aks-up aks-stop aks-start aks-down aks-status aks-platform aks-argocd-ui aks-admin aks-key-backup aks-key-restore
 
 help:
-	@grep -E '^[a-z-]+:.*## ' $(MAKEFILE_LIST) | awk -F':.*## ' '{printf "  %-12s %s\n", $$1, $$2}'
+	@grep -E '^[a-z-]+:.*## ' $(MAKEFILE_LIST) | awk -F':.*## ' '{printf "  %-16s %s\n", $$1, $$2}'
 
 cluster: ## create the kind cluster + local registry (idempotent)
 	@scripts/cluster.sh
@@ -74,3 +74,12 @@ aks-platform: ## prod AKS: install Argo CD and sync the platform from main (wait
 
 aks-argocd-ui: ## prod AKS: Argo CD UI at http://localhost:8081 (port-forward)
 	@scripts/argocd.sh ui aks
+
+aks-admin: ## prod AKS: new organization and its first admin (asks for email, name, temporary password)
+	@scripts/aks-admin.sh admin aks
+
+aks-key-backup: ## prod AKS: save the Sealed Secrets key to FILE (outside the repo; for the vault)
+	@scripts/sealing-key.sh backup aks "$(FILE)"
+
+aks-key-restore: ## prod AKS: restore the Sealed Secrets key from FILE into a new cluster, before aks-platform
+	@scripts/sealing-key.sh restore aks "$(FILE)"

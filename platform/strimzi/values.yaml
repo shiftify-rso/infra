@@ -4,4 +4,4 @@ watchAnyNamespace: true
 replicas: 1
 resources:
   requests: {cpu: 100m, memory: 256Mi}
-  limits: {memory: 384Mi}
+  limits: {cpu: null, memory: 384Mi}   # null drops the chart's CPU limit (no CPU limits: SPEC A12)
