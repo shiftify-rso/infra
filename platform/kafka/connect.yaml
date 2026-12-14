@@ -7,12 +7,13 @@ metadata:
   namespace: platform
   annotations:
     strimzi.io/use-connector-resources: "true"
+    argocd.argoproj.io/sync-wave: "1"   # after the Kafka cluster is healthy
 spec:
   version: 4.3.2
   replicas: 1
   # Locally Tilt builds platform/kafka-connect-image and substitutes the pushed reference;
   # on AKS this is the GHCR image built by CI, by digest.
-  image: shiftify/kafka-connect
+  image: localhost:5001/shiftify/kafka-connect:local   # TEMP until the GHCR image exists
   bootstrapServers: kafka-kafka-bootstrap:9092
   groupId: connect
   configStorageTopic: connect-configs

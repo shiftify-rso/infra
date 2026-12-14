@@ -1,0 +1,95 @@
+{{- $v := .Values -}}
+{{- if not (has $v.cluster (list "kind" "aks")) }}{{ fail "cluster must be kind or aks (clusters/<cluster>/apps.yaml)" }}{{ end -}}
+{{- if not $v.publicUrl }}{{ fail "publicUrl is required (clusters/<cluster>/apps.yaml)" }}{{ end -}}
+{{- $groups := list -}}
+{{- range $p := regexSplit "[ ,]+" (trim $v.profile) -1 -}}
+  {{- $g := index $v.profiles $p -}}
+  {{- if not $g }}{{ fail (printf "unknown profile %q (known: %s)" $p (keys $v.profiles | sortAlpha | join ", ")) }}{{ end -}}
+  {{- $groups = concat $groups $g | uniq -}}
+{{- end -}}
+{{- $ctx := dict "Values" $v "Template" $.Template "events" (ternary "true" "false" (has "events" $groups)) -}}
+{{- range $name, $app := $v.apps }}
+{{- if and (has $app.group $groups)
+           (or (not $app.clusters) (has $v.cluster $app.clusters))
+           (or (not $app.envs) (has $v.env $app.envs)) }}
+---
+apiVersion: argoproj.io/v1alpha1
+kind: Application
+metadata:
+  name: {{ $name }}
+  namespace: argocd
+  labels:
+    app.kubernetes.io/part-of: shiftify
+    shiftify.io/group: {{ $app.group }}
+  annotations:
+    argocd.argoproj.io/sync-wave: {{ $app.wave | quote }}
+  # Deleting the Application (e.g. a smaller profile on kind) deletes what it deployed.
+  finalizers: [resources-finalizer.argocd.argoproj.io]
+spec:
+  project: default
+  destination:
+    server: https://kubernetes.default.svc
+    namespace: {{ tpl ($app.namespace | default "platform") $ctx }}
+  {{- if $app.chart }}
+  sources:
+    - repoURL: {{ $app.chart.repo }}
+      chart: {{ $app.chart.name }}
+      targetRevision: {{ $app.chart.version }}
+      helm:
+        releaseName: {{ $app.chart.release }}
+        valueFiles:
+          {{- range $app.values }}
+          - $values/{{ tpl . $ctx }}
+          {{- end }}
+    - repoURL: {{ $v.repoURL }}
+      targetRevision: {{ $v.revision }}
+      ref: values
+  {{- else }}
+  source:
+    repoURL: {{ $v.repoURL }}
+    targetRevision: {{ $v.revision }}
+    {{- if $app.local }}
+    path: {{ $app.local.path }}
+    helm:
+      releaseName: {{ $name }}
+      {{- with $app.local.values }}
+      valueFiles:
+        {{- range . }}
+        # relative to the chart folder
+        - {{ printf "../../%s" (tpl . $ctx) }}
+        {{- end }}
+      {{- end }}
+      {{- with $app.local.parameters }}
+      parameters:
+        {{- range $k, $val := . }}
+        - name: {{ $k }}
+          value: {{ tpl (toString $val) $ctx | quote }}
+        {{- end }}
+      {{- end }}
+    {{- else }}
+    path: {{ tpl $app.path $ctx }}
+    {{- $patches := list }}
+    {{- range $app.patches }}
+      {{- if or (not .clusters) (has $v.cluster .clusters) }}
+        {{- $patches = append $patches (dict "target" .target "patch" (tpl .patch $ctx)) }}
+      {{- end }}
+    {{- end }}
+    {{- with $patches }}
+    kustomize:
+      patches: {{- toYaml . | nindent 8 }}
+    {{- end }}
+    {{- end }}
+  {{- end }}
+  syncPolicy:
+    automated: {prune: true, selfHeal: true}
+    syncOptions:
+      - ServerSideApply=true      # large CRDs don't fit the client-side annotation
+      - RespectIgnoreDifferences=true
+    retry:
+      limit: 20
+      backoff: {duration: 10s, factor: 2, maxDuration: 3m}
+  {{- with $app.ignoreDifferences }}
+  ignoreDifferences: {{- toYaml . | nindent 4 }}
+  {{- end }}
+{{- end }}
+{{- end }}

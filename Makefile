@@ -1,12 +1,14 @@
-# Local dev cluster (kind + Tilt). See README.md.
-#   make up                  cluster + platform, Tilt UI at http://localhost:10350
+# Local dev cluster (kind + Argo CD + Tilt) and prod AKS. See README.md.
+#   make up                  cluster + platform (Argo CD), Tilt UI at http://localhost:10350
 #   make up PROFILE=core     only part of the platform (core | events | all)
 #   make up SERVICES="staff auth"   also load those repos' Tiltfiles
+#   make up ARGO_REVISION=my-branch  platform from a pushed infra branch (default main)
 PROFILE  ?= all
 SERVICES ?=
 TILT_ARGS = $(foreach p,$(PROFILE),--profile=$(p)) $(foreach s,$(SERVICES),--services=$(s))
+export PROFILE ARGO_REVISION
 
-.PHONY: help cluster up ci smoke mem creds down azure-setup azure-check aks-plan aks-apply aks-up aks-stop aks-start aks-down aks-status
+.PHONY: help cluster platform argocd-ui up ci smoke mem creds down azure-setup azure-check aks-plan aks-apply aks-up aks-stop aks-start aks-down aks-status aks-platform aks-argocd-ui
 
 help:
 	@grep -E '^[a-z-]+:.*## ' $(MAKEFILE_LIST) | awk -F':.*## ' '{printf "  %-12s %s\n", $$1, $$2}'
@@ -14,10 +16,17 @@ help:
 cluster: ## create the kind cluster + local registry (idempotent)
 	@scripts/cluster.sh
 
-up: cluster ## cluster + platform, interactive (Tilt UI on :10350)
+platform: cluster ## Argo CD + the platform on kind (returns at once; Argo CD keeps syncing)
+	@scripts/argocd.sh install kind
+
+argocd-ui: ## Argo CD UI on kind at http://localhost:8081
+	@scripts/argocd.sh ui kind
+
+up: platform ## cluster + platform, interactive (Tilt UI on :10350)
 	tilt up -- $(TILT_ARGS)
 
-ci: cluster ## cluster + platform, headless; exits when everything is ready
+ci: platform ## cluster + platform, headless; exits when everything is ready
+	@scripts/argocd.sh wait kind
 	tilt ci --timeout 30m -- $(TILT_ARGS)
 
 smoke: ## run the smoke test against the running cluster
@@ -58,3 +67,10 @@ aks-down: ## prod AKS: destroy the cluster (asks; ALL DATA IS LOST)
 
 aks-status: ## prod AKS: power state, nodes and hostname
 	@scripts/aks.sh status
+
+aks-platform: ## prod AKS: install Argo CD and sync the platform from main (waits until healthy)
+	@scripts/argocd.sh install aks
+	@scripts/argocd.sh wait aks
+
+aks-argocd-ui: ## prod AKS: Argo CD UI at http://localhost:8081 (port-forward)
+	@scripts/argocd.sh ui aks

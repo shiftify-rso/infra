@@ -1,0 +1,16 @@
+apiVersion: v1
+kind: Namespace
+metadata:
+  name: cert-manager
+  labels: {app.kubernetes.io/part-of: shiftify, shiftify.io/tier: operator}
+---
+# The TLS certificate and the plain-HTTP routes (ACME challenges, redirect to HTTPS). The Gateway's HTTP
+# listener admits routes only from here, so no app is ever served without TLS.
+apiVersion: v1
+kind: Namespace
+metadata:
+  name: edge
+  labels:
+    app.kubernetes.io/part-of: shiftify
+    shiftify.io/tier: platform
+    shiftify.io/gateway-http: "true"

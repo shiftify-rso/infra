@@ -1,0 +1,6 @@
+# Namespaces on kind: the shared ones and the dev environment's.
+apiVersion: kustomize.config.k8s.io/v1beta1
+kind: Kustomization
+resources:
+  - ../../../platform/namespaces
+  - ../../../envs/dev

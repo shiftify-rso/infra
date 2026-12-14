@@ -1,9 +1,12 @@
-# Realm shiftify-dev, applied by keycloak-config-cli (realm-job.yaml) on every bring-up/sync.
-# Bootstrap only: realm, roles, clients for the smoke test, the web app and auth, one admin and one test user.
+{{- /* Rendered by templates/realm.yaml. $(env:...) values are filled in by keycloak-config-cli at import. */ -}}
+{{- $urls := prepend .Values.extraWebUrls (required "publicUrl is required" .Values.publicUrl) -}}
+{{- $redirects := list -}}{{- range $urls }}{{ $redirects = append $redirects (printf "%s/*" .) }}{{ end -}}
+# Realm {{ .Values.realm }}, applied by keycloak-config-cli (templates/realm.yaml) on every sync.
+# Bootstrap only: realm, roles, user profile, clients for the web app and auth{{ if .Values.devOnly }}, the dev CLI and two fixed users{{ end }}.
 # auth creates the real users at runtime (O-auth in auth's spec) and Keycloak emails their invites to Mailpit.
-# $(env:...) values come from the generated Secrets realm-shiftify-dev-users and -clients (scripts/dev-secrets.sh).
-realm: shiftify-dev
-displayName: Shiftify (dev)
+# $(env:...) values come from the Secrets the chart's secrets Job generates.
+realm: {{ .Values.realm }}
+displayName: {{ .Values.displayName | quote }}
 enabled: true
 registrationAllowed: false
 smtpServer:
@@ -100,12 +103,12 @@ clients:
     publicClient: true
     standardFlowEnabled: true
     directAccessGrantsEnabled: false
-    # http://localhost: web served through the gateway; http://localhost:5173: web's Vite dev server (npm run dev).
-    redirectUris: ["http://localhost/*", "http://localhost:5173/*"]
-    webOrigins: ["http://localhost", "http://localhost:5173"]
+    # The public URL (web through the gateway) and, on kind, web's Vite dev server.
+    redirectUris: {{ $redirects | toJson }}
+    webOrigins: {{ $urls | toJson }}
     attributes:
       pkce.code.challenge.method: S256
-      post.logout.redirect.uris: "http://localhost/*##http://localhost:5173/*"
+      post.logout.redirect.uris: {{ join "##" $redirects | quote }}
     protocolMappers:
       - name: org_id
         protocol: openid-connect
@@ -151,7 +154,8 @@ clients:
           access.token.claim: "true"
           id.token.claim: "false"
           userinfo.token.claim: "false"
-  # Dev-only CLI client: password grant for the smoke test and curl. Never in staging/prod realms.
+{{- if .Values.devOnly }}
+  # Dev-only CLI client: password grant for the smoke test and curl. Never in prod (devOnly).
   - clientId: dev-cli
     name: Dev CLI (smoke test)
     publicClient: true
@@ -202,6 +206,7 @@ clients:
           access.token.claim: "true"
           id.token.claim: "false"
           userinfo.token.claim: "false"
+{{- end }}
   # auth: creates users, assigns their realm role and sends the invite email (client credentials).
   - clientId: auth-provisioner
     name: auth (user provisioning)
@@ -218,6 +223,8 @@ users:
     enabled: true
     clientRoles:
       realm-management: [manage-users, view-realm]
+{{- if .Values.devOnly }}
+  # Fixed dev users (devOnly). In prod an organization's first admin comes from `make aks-admin`.
   - username: admin
     email: admin@shiftify.test
     firstName: Dev
@@ -225,7 +232,7 @@ users:
     enabled: true
     emailVerified: true
     realmRoles: [admin]
-    attributes: {org_id: ["0b9f7c1e-5d3a-4e2b-9a41-6c8d2f7e1a35"]}   # the dev organization, same for both users
+    attributes: {org_id: [{{ .Values.devOrgId | quote }}]}   # the dev organization, same for both users
     credentials:
       - type: password
         value: $(env:REALM_ADMIN_PASSWORD)
@@ -240,10 +247,11 @@ users:
     # An employee_id, as auth gives real employees, so 'test' can use employee features (e.g. availability).
     # No such employee exists in staff.
     attributes:
-      org_id: ["0b9f7c1e-5d3a-4e2b-9a41-6c8d2f7e1a35"]
+      org_id: [{{ .Values.devOrgId | quote }}]
       employee_id: ["7d0c2f1e-4a8b-4e6f-9c3d-2b1a0e9f8c7d"]
       role: [employee]
     credentials:
       - type: password
         value: $(env:REALM_TEST_PASSWORD)
         temporary: false
+{{- end }}

@@ -1,0 +1,14 @@
+# Plain HTTP: everything is redirected to HTTPS. cert-manager's ACME challenge routes (also in edge) match
+# exact paths and so take precedence.
+apiVersion: gateway.networking.k8s.io/v1
+kind: HTTPRoute
+metadata:
+  name: https-redirect
+  namespace: edge
+spec:
+  parentRefs:
+    - {name: shiftify, namespace: platform, sectionName: http}
+  rules:
+    - filters:
+        - type: RequestRedirect
+          requestRedirect: {scheme: https, statusCode: 301}

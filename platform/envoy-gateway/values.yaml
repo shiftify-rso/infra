@@ -1,7 +1,30 @@
-# Envoy Gateway controller (chart gateway-helm, version in versions.env). Includes the Gateway API CRDs.
+# Envoy Gateway controller (chart gateway-helm, version in charts/apps/values.yaml). Includes the Gateway API CRDs.
 deployment:
   replicas: 1
   envoyGateway:
     resources:
       requests: {cpu: 50m, memory: 128Mi}
       limits: {memory: 256Mi}
+config:
+  envoyGateway:
+    gateway:
+      controllerName: gateway.envoyproxy.io/gatewayclass-controller
+    provider:
+      type: Kubernetes
+      kubernetes:
+        # Envoy's rate limit service, started by the controller once rateLimit is set.
+        rateLimitDeployment:
+          container:
+            resources:
+              requests: {cpu: 10m, memory: 32Mi}
+              limits: {memory: 128Mi}
+    logging:
+      level:
+        default: info
+    # Global rate limits (platform/gateway/rate-limit.yaml) count in Redis, so the limit holds across proxy
+    # replicas and restarts. Redis: platform/gateway/rate-limit-redis.yaml.
+    rateLimit:
+      backend:
+        type: Redis
+        redis:
+          url: rate-limit-redis.envoy-gateway-system.svc.cluster.local:6379

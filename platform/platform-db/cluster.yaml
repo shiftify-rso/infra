@@ -5,11 +5,25 @@ kind: Cluster
 metadata:
   name: platform-db
   namespace: platform
-  annotations: {argocd.argoproj.io/sync-wave: "-1"}
+  annotations:
+    argocd.argoproj.io/sync-wave: "-1"
+    # Deleting the Cluster deletes its disk: Argo CD never does it, not even when the Application goes.
+    argocd.argoproj.io/sync-options: Delete=false,Prune=false
 spec:
   instances: 1
   imageCatalogRef: {apiGroup: postgresql.cnpg.io, kind: ClusterImageCatalog, name: postgresql, major: 18}
   storage: {size: 4Gi}
+  # Pods with a data disk spread over the nodes: AKS attaches at most 4 disks per node (SPEC → Disk budget).
+  inheritedMetadata:
+    labels: {shiftify.io/disk: "true"}
+  affinity:
+    additionalPodAntiAffinity:
+      preferredDuringSchedulingIgnoredDuringExecution:
+        - weight: 100
+          podAffinityTerm:
+            labelSelector: {matchLabels: {shiftify.io/disk: "true"}}
+            namespaceSelector: {}   # all namespaces
+            topologyKey: kubernetes.io/hostname
   bootstrap:
     initdb:
       # CNPG always creates one database. It stays empty; only CNPG's metrics exporter (member of pg_monitor)

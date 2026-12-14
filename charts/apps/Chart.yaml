@@ -1,0 +1,5 @@
+apiVersion: v2
+name: apps
+description: "Root Argo CD app: one Application per platform component (README → Argo CD)"
+type: application
+version: 0.1.0

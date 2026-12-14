@@ -1,0 +1,54 @@
+# AKS edge (SPEC → O-edge): the proxy behind the static public IP, HTTPS with a Let's Encrypt certificate,
+# plain HTTP only for ACME challenges and the redirect to HTTPS, and Keycloak's admin console and master realm
+# blocked. The hostname comes from clusters/aks/apps.yaml (publicUrl); the root app patches it into the
+# https listener and the Certificate.
+apiVersion: kustomize.config.k8s.io/v1beta1
+kind: Kustomization
+resources:
+  - ../../../platform/gateway
+  - tls.yaml
+  - http-redirect.yaml
+  - blocked.yaml
+patches:
+  - target: {kind: EnvoyProxy, name: shiftify-proxy}
+    patch: |-
+      - op: replace
+        path: /spec/provider/kubernetes/envoyService
+        value:
+          type: LoadBalancer
+          # Keep the client IP: the rate limit counts per client (platform/gateway/rate-limit.yaml).
+          externalTrafficPolicy: Local
+          annotations:
+            # The static IP with the DNS label from tofu/prod (not one AKS creates and deletes).
+            service.beta.kubernetes.io/azure-pip-name: shiftify-edge
+            service.beta.kubernetes.io/azure-load-balancer-resource-group: shiftify-prod
+  - target: {kind: Gateway, name: shiftify}
+    patch: |-
+      - op: replace
+        path: /spec/listeners
+        value:
+          # Any host; only routes from namespace edge (ACME challenges, redirect to HTTPS).
+          - name: http
+            protocol: HTTP
+            port: 80
+            allowedRoutes:
+              namespaces:
+                from: Selector
+                selector:
+                  matchLabels:
+                    shiftify.io/gateway-http: "true"
+          # Every app route (they attach without a sectionName). Hostname set by the root app.
+          - name: https
+            protocol: HTTPS
+            port: 443
+            hostname: host.example.invalid
+            tls:
+              mode: Terminate
+              certificateRefs:
+                - {kind: Secret, name: shiftify-tls, namespace: edge}
+            allowedRoutes:
+              namespaces:
+                from: Selector
+                selector:
+                  matchLabels:
+                    shiftify.io/gateway-routes: "true"

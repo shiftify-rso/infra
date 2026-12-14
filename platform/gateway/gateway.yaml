@@ -17,6 +17,10 @@ spec:
           resources:
             requests: {cpu: 50m, memory: 64Mi}
             limits: {memory: 256Mi}
+  # Rate limit before JWT validation, so requests without a valid token count too (platform/gateway/rate-limit.yaml).
+  filterOrder:
+    - name: envoy.filters.http.ratelimit
+      before: envoy.filters.http.jwt_authn
 ---
 apiVersion: gateway.networking.k8s.io/v1
 kind: GatewayClass

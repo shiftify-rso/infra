@@ -1,0 +1,26 @@
+# Rate limit per client IP on the API paths (O-edge). Login and static files are not limited here.
+# Global (counted in Redis), so it holds across proxy replicas. Over the limit Envoy answers 429.
+# The proxy runs the rate limit before JWT validation (EnvoyProxy filterOrder), so a flood without a token is
+# limited too. On AKS the load balancer keeps the client IP (externalTrafficPolicy: Local).
+apiVersion: gateway.envoyproxy.io/v1alpha1
+kind: BackendTrafficPolicy
+metadata:
+  name: api-rate-limit
+  namespace: platform
+spec:
+  targetRefs:
+    - group: gateway.networking.k8s.io
+      kind: Gateway
+      name: shiftify
+  rateLimit:
+    type: Global
+    global:
+      rules:
+        - clientSelectors:
+            - path: {type: PathPrefix, value: /api}
+              sourceCIDR: {type: Distinct, value: 0.0.0.0/0}
+          limit: {requests: 20, unit: Second}
+        - clientSelectors:
+            - path: {type: PathPrefix, value: /graphql}
+              sourceCIDR: {type: Distinct, value: 0.0.0.0/0}
+          limit: {requests: 20, unit: Second}

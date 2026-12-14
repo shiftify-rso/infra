@@ -1,0 +1,4 @@
+# Root app values for kind (charts/apps). scripts/argocd.sh adds revision and profile.
+cluster: kind
+env: dev
+publicUrl: http://localhost

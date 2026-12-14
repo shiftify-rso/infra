@@ -1,0 +1,6 @@
+# Root app values for AKS (charts/apps). scripts/argocd.sh adds revision; AKS always runs every profile.
+cluster: aks
+env: prod
+# The public URL: the static IP's DNS label (tofu/prod: dns_label) in the cluster's region. This is the only
+# place it is set; scripts/argocd.sh checks it against Azure. Another account or region: change it here.
+publicUrl: https://shiftify-rso.austriaeast.cloudapp.azure.com

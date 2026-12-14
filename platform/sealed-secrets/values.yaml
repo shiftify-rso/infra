@@ -1,0 +1,9 @@
+# Sealed Secrets controller (chart sealed-secrets, version in charts/apps/values.yaml), namespace sealed-secrets.
+# Decrypts SealedSecrets from Git with the cluster's sealing key. Back the key up after a new cluster:
+# scripts/sealing-key.sh (README → Sealed Secrets).
+fullnameOverride: sealed-secrets-controller   # the name kubeseal looks for (with --controller-namespace sealed-secrets)
+resources:
+  requests: {cpu: 10m, memory: 32Mi}
+  limits: {memory: 128Mi}
+# No automatic new sealing key every 30 days: one key per cluster, so the one backup in the vault stays complete.
+keyrenewperiod: "0"

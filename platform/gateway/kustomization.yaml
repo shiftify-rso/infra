@@ -3,3 +3,5 @@ kind: Kustomization
 resources:
   - gateway.yaml
   - routes.yaml
+  - rate-limit.yaml
+  - rate-limit-redis.yaml

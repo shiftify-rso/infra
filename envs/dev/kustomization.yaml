@@ -1,0 +1,5 @@
+# The dev environment's namespace (the rest of envs/dev is deployed by its own Argo CD apps).
+apiVersion: kustomize.config.k8s.io/v1beta1
+kind: Kustomization
+resources:
+  - namespace.yaml

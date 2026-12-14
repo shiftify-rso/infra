@@ -22,6 +22,19 @@ spec:
   resources:
     requests: {cpu: 200m, memory: 1Gi}
     limits: {memory: 1Gi}
+  # Pods with a data disk spread over the nodes: AKS attaches at most 4 disks per node (SPEC → Disk budget).
+  template:
+    pod:
+      metadata:
+        labels: {shiftify.io/disk: "true"}
+      affinity:
+        podAntiAffinity:
+          preferredDuringSchedulingIgnoredDuringExecution:
+            - weight: 100
+              podAffinityTerm:
+                labelSelector: {matchLabels: {shiftify.io/disk: "true"}}
+                namespaceSelector: {}   # all namespaces
+                topologyKey: kubernetes.io/hostname
 ---
 apiVersion: kafka.strimzi.io/v1
 kind: Kafka

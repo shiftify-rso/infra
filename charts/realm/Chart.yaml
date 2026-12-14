@@ -1,0 +1,5 @@
+apiVersion: v2
+name: realm
+description: "The environment's Keycloak realm as code (keycloak-config-cli) and its generated client secrets"
+type: application
+version: 0.1.0

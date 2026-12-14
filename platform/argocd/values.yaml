@@ -1,0 +1,72 @@
+# Argo CD (chart argo-cd, version in versions.env), installed by scripts/argocd.sh on kind and AKS.
+# It syncs the platform from this repo (charts/apps). No ingress: the UI and API are reached by port-forward only.
+# CPU: small requests, no CPU limits (they only throttle); memory limits as everywhere else.
+
+dex: {enabled: false}           # no SSO; the admin user is enough for a student project
+notifications: {enabled: false}
+applicationSet: {replicas: 0}   # not used: charts/apps renders the Applications
+
+configs:
+  params:
+    server.insecure: true       # TLS would only cover the port-forward
+  cm:
+    admin.enabled: true
+    exec.enabled: false
+    statusbadge.enabled: false
+    users.anonymous.enabled: false
+    # How often Argo CD checks Git for changes (default 120 s).
+    timeout.reconciliation: 60s
+    # Child Applications report their health, so charts/apps' sync waves wait until a wave is healthy.
+    resource.customizations.health.argoproj.io_Application: |
+      hs = {}
+      hs.status = "Progressing"
+      hs.message = ""
+      if obj.status ~= nil and obj.status.health ~= nil then
+        hs.status = obj.status.health.status
+        if obj.status.health.message ~= nil then hs.message = obj.status.health.message end
+      end
+      return hs
+    # Argo CD has no built-in health check for these.
+    resource.customizations.health.registry.apicur.io_ApicurioRegistry3: |
+      hs = {status = "Progressing", message = "Waiting for Ready"}
+      if obj.status ~= nil and obj.status.conditions ~= nil then
+        for _, c in ipairs(obj.status.conditions) do
+          if c.type == "Ready" and c.status == "True" then hs.status = "Healthy"; hs.message = c.message or "" end
+        end
+      end
+      return hs
+    resource.customizations.health.postgresql.cnpg.io_DatabaseRole: &cnpgApplied |
+      hs = {status = "Progressing", message = "Waiting until CNPG applied it"}
+      if obj.status ~= nil and obj.status.applied == true then hs.status = "Healthy"; hs.message = "" end
+      if obj.status ~= nil and obj.status.applied == false then hs.status = "Degraded"; hs.message = obj.status.message or "" end
+      return hs
+    resource.customizations.health.postgresql.cnpg.io_Database: *cnpgApplied
+    resource.customizations.health.postgresql.cnpg.io_Publication: *cnpgApplied
+  repositories:
+    # Envoy Gateway's chart is only published as an OCI artifact.
+    envoyproxy:
+      name: envoyproxy
+      type: helm
+      url: registry-1.docker.io/envoyproxy
+      enableOCI: "true"
+
+controller:
+  resources:
+    requests: {cpu: 100m, memory: 384Mi}
+    limits: {memory: 768Mi}
+repoServer:
+  resources:
+    requests: {cpu: 50m, memory: 128Mi}
+    limits: {memory: 512Mi}
+server:
+  resources:
+    requests: {cpu: 20m, memory: 64Mi}
+    limits: {memory: 256Mi}
+redis:
+  resources:
+    requests: {cpu: 10m, memory: 32Mi}
+    limits: {memory: 128Mi}
+redisSecretInit:
+  resources:
+    requests: {cpu: 10m, memory: 32Mi}
+    limits: {memory: 64Mi}

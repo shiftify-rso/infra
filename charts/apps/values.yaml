@@ -1,0 +1,162 @@
+# Root Argo CD app (app of apps): one Application per platform component, in sync waves.
+# scripts/argocd.sh installs it with clusters/<cluster>/apps.yaml plus revision and profile.
+
+# --- per cluster (clusters/<cluster>/apps.yaml) ---
+cluster: ""       # kind | aks
+env: ""           # dev | prod (the environment this cluster runs)
+publicUrl: ""     # the public URL, scheme and host without a trailing slash; the only place it is set
+
+# --- set by scripts/argocd.sh ---
+repoURL: https://github.com/shiftify-rso/infra.git
+revision: main    # branch, tag or commit every Application follows (ARGO_REVISION)
+profile: all      # profiles, separated by spaces or commas (README → Profiles); AKS always runs all
+
+profiles:
+  core: [cluster, postgres, identity, edge, mail, dev]
+  events: [cluster, postgres, events]
+  all: [cluster, postgres, identity, edge, mail, dev, events]
+
+# Each app: group (profile filter), wave (earlier waves are healthy first), namespace (for objects without one),
+# optional clusters/envs filters, and one source:
+#   path:   a kustomize folder in this repo; patches (Argo CD kustomize patches) may use .Values
+#   chart:  an upstream Helm chart {repo, name, version, release}, with values files from this repo
+#   local:  a Helm chart in this repo {path, values (relative to the repo root), parameters}
+# String fields are rendered with tpl, so they may use {{ .Values.* }}.
+apps:
+  namespaces:
+    group: cluster
+    wave: -10
+    path: "clusters/{{ .Values.cluster }}/namespaces"
+  sealed-secrets:
+    group: cluster
+    wave: -9
+    namespace: sealed-secrets
+    chart: {repo: https://bitnami.github.io/sealed-secrets, name: sealed-secrets, version: 2.22.0, release: sealed-secrets}
+    values: [platform/sealed-secrets/values.yaml]
+  metrics-server:
+    group: cluster
+    clusters: [kind]          # AKS ships it
+    wave: -9
+    namespace: kube-system
+    chart: {repo: https://kubernetes-sigs.github.io/metrics-server/, name: metrics-server, version: 3.14.0, release: metrics-server}
+    values: [clusters/kind/metrics-server/values.yaml]
+
+  cnpg:
+    group: postgres
+    wave: -9
+    namespace: cnpg-system
+    chart: {repo: https://cloudnative-pg.github.io/charts, name: cloudnative-pg, version: 0.29.2, release: cnpg}
+    values: [platform/cnpg/values.yaml]
+  postgres-images:
+    group: postgres
+    wave: -8
+    path: platform/postgres
+  platform-db:
+    group: postgres
+    wave: -7
+    path: platform/platform-db
+  services-db:
+    group: postgres
+    wave: -7
+    namespace: "shiftify-{{ .Values.env }}"
+    path: "envs/{{ .Values.env }}/services-db"
+
+  keycloak-operator:
+    group: identity
+    wave: -9
+    path: platform/keycloak-operator
+  keycloak:
+    group: identity
+    wave: -6
+    path: "clusters/{{ .Values.cluster }}/keycloak"
+    patches:
+      - target: {kind: Keycloak, name: keycloak}
+        patch: |-
+          - op: replace
+            path: /spec/hostname/hostname
+            value: {{ .Values.publicUrl }}/auth
+  realm:
+    group: identity
+    wave: -5
+    local:
+      path: charts/realm
+      values: ["envs/{{ .Values.env }}/realm.yaml"]
+      parameters: {publicUrl: "{{ .Values.publicUrl }}"}
+
+  envoy-gateway:
+    group: edge
+    wave: -9
+    namespace: envoy-gateway-system
+    chart: {repo: registry-1.docker.io/envoyproxy, name: gateway-helm, version: v1.10.1, release: eg}
+    values: [platform/envoy-gateway/values.yaml]
+  cert-manager:
+    group: edge
+    clusters: [aks]           # no TLS on kind
+    wave: -9
+    namespace: cert-manager
+    chart: {repo: https://charts.jetstack.io, name: cert-manager, version: v1.21.3, release: cert-manager}
+    values: [clusters/aks/cert-manager/values.yaml]
+  gateway:
+    group: edge
+    wave: -6
+    path: "clusters/{{ .Values.cluster }}/gateway"
+    patches:
+      - clusters: [aks]
+        target: {kind: Gateway, name: shiftify}
+        patch: |-
+          - op: replace
+            path: /spec/listeners/1/hostname
+            value: {{ .Values.publicUrl | trimPrefix "https://" }}
+      - clusters: [aks]
+        target: {kind: Certificate, name: shiftify}
+        patch: |-
+          - op: replace
+            path: /spec/dnsNames/0
+            value: {{ .Values.publicUrl | trimPrefix "https://" }}
+  echo:
+    group: edge
+    envs: [dev]
+    wave: -4
+    path: envs/dev/echo
+
+  mailpit:
+    group: mail
+    wave: -6
+    path: platform/mailpit
+
+  # The template's test services (databases only); with events also outbox → Debezium → Kafka.
+  smoke:
+    group: dev
+    envs: [dev]
+    wave: -4
+    namespace: shiftify-dev
+    local:
+      path: charts/service-db
+      parameters: {service: smoke, migrationJob: "true", events: "{{ .events }}"}
+  smoke2:
+    group: dev
+    envs: [dev]
+    wave: -4
+    namespace: shiftify-dev
+    local:
+      path: charts/service-db
+      parameters: {service: smoke2, migrationJob: "true", events: "{{ .events }}"}
+
+  strimzi:
+    group: events
+    wave: -9
+    namespace: strimzi-system
+    chart: {repo: https://strimzi.io/charts/, name: strimzi-kafka-operator, version: 1.3.1, release: strimzi}
+    values: [platform/strimzi/values.yaml]
+  kafka:
+    group: events
+    wave: -6
+    path: platform/kafka
+  apicurio-operator:
+    group: events
+    wave: -9
+    path: platform/apicurio-operator
+  apicurio:
+    group: events
+    wave: -5
+    path: platform/apicurio

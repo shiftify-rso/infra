@@ -1,0 +1,59 @@
+# Let's Encrypt certificate for the public hostname (HTTP-01 through the Gateway's http listener).
+# Use staging while testing: production allows 5 certificates per hostname a week. Switch by changing
+# issuerRef below; cert-manager then replaces the certificate.
+apiVersion: cert-manager.io/v1
+kind: ClusterIssuer
+metadata:
+  name: letsencrypt-staging
+spec:
+  acme:
+    server: https://acme-staging-v02.api.letsencrypt.org/directory
+    privateKeySecretRef: {name: letsencrypt-staging-account}
+    solvers:
+      - http01:
+          gatewayHTTPRoute:
+            parentRefs:
+              - {kind: Gateway, name: shiftify, namespace: platform, sectionName: http}
+---
+apiVersion: cert-manager.io/v1
+kind: ClusterIssuer
+metadata:
+  name: letsencrypt
+spec:
+  acme:
+    server: https://acme-v02.api.letsencrypt.org/directory
+    privateKeySecretRef: {name: letsencrypt-account}
+    solvers:
+      - http01:
+          gatewayHTTPRoute:
+            parentRefs:
+              - {kind: Gateway, name: shiftify, namespace: platform, sectionName: http}
+---
+apiVersion: cert-manager.io/v1
+kind: Certificate
+metadata:
+  name: shiftify
+  namespace: edge
+spec:
+  secretName: shiftify-tls
+  dnsNames:
+    - host.example.invalid   # set by the root app (clusters/aks/apps.yaml → publicUrl)
+  issuerRef:
+    kind: ClusterIssuer
+    name: letsencrypt-staging
+  privateKey:
+    algorithm: ECDSA
+    size: 256
+    rotationPolicy: Always
+---
+# Lets the Gateway in platform use the certificate's Secret in edge.
+apiVersion: gateway.networking.k8s.io/v1beta1
+kind: ReferenceGrant
+metadata:
+  name: gateway-to-tls
+  namespace: edge
+spec:
+  from:
+    - {group: gateway.networking.k8s.io, kind: Gateway, namespace: platform}
+  to:
+    - {group: "", kind: Secret, name: shiftify-tls}

@@ -1,0 +1,10 @@
+# Namespaces on AKS: the shared ones, the prod environment's and the edge's.
+apiVersion: kustomize.config.k8s.io/v1beta1
+kind: Kustomization
+resources:
+  - ../../../platform/namespaces
+  - ../../../envs/prod
+  - namespaces.yaml
+# Never deleted by Argo CD, not even when the Application goes: that would delete everything in them.
+commonAnnotations:
+  argocd.argoproj.io/sync-options: Delete=false,Prune=false

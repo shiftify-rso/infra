@@ -32,3 +32,9 @@ metadata:
     app.kubernetes.io/part-of: shiftify
     shiftify.io/tier: platform
     shiftify.io/gateway-routes: "true"
+---
+apiVersion: v1
+kind: Namespace
+metadata:
+  name: sealed-secrets
+  labels: {app.kubernetes.io/part-of: shiftify, shiftify.io/tier: operator}

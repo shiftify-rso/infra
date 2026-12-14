@@ -1,0 +1,5 @@
+# Realm shiftify-prod on AKS (charts/realm): no dev-cli client and no fixed users. The first admin of an
+# organization is created with `make aks-admin` (README → AKS).
+realm: shiftify-prod
+displayName: Shiftify
+envNamespace: shiftify-prod

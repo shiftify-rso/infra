@@ -1,29 +1,43 @@
-# keycloak-config-cli: makes the realm match shiftify-dev.yaml (creates or updates; idempotent).
-# Runs in platform because it needs Keycloak's admin Secret. Under Argo CD this becomes a PostSync hook.
+{{- $r := .Values.realm -}}
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: realm-{{ $r }}
+  namespace: {{ .Release.Namespace }}
+  annotations: {argocd.argoproj.io/sync-wave: "-1"}
+data:
+  {{ $r }}.yaml: |
+{{ tpl (.Files.Get "files/realm.yaml") . | indent 4 }}
+---
+# keycloak-config-cli makes the realm match the file above (creates or updates; idempotent). A Sync hook, so it
+# runs on every sync, i.e. after every change of the realm. Runs in platform for Keycloak's admin Secret.
 apiVersion: batch/v1
 kind: Job
 metadata:
-  name: realm-shiftify-dev
-  namespace: platform
+  name: realm-{{ $r }}
+  namespace: {{ .Release.Namespace }}
   labels: {app.kubernetes.io/name: keycloak-config-cli, app.kubernetes.io/part-of: shiftify}
+  annotations:
+    argocd.argoproj.io/hook: Sync
+    argocd.argoproj.io/hook-delete-policy: BeforeHookCreation
+    argocd.argoproj.io/sync-wave: "1"
 spec:
   backoffLimit: 6
-  ttlSecondsAfterFinished: 86400
   template:
     metadata:
       labels: {app.kubernetes.io/name: keycloak-config-cli}
     spec:
       restartPolicy: OnFailure
+      automountServiceAccountToken: false
       securityContext:
         runAsNonRoot: true
         runAsUser: 1001
         seccompProfile: {type: RuntimeDefault}
       containers:
         - name: keycloak-config-cli
-          # Built for Keycloak 26.8.x; bump together with the Keycloak operator tag.
-          image: adorsys/keycloak-config-cli:6.6.0-26.8.1
+          image: {{ .Values.images.configCli }}
           env:
-            - {name: KEYCLOAK_URL, value: "http://keycloak-service.platform.svc:8080/auth"}
+            - {name: KEYCLOAK_URL, value: "http://keycloak-service.{{ .Release.Namespace }}.svc:8080/auth"}
             - name: KEYCLOAK_USER
               valueFrom: {secretKeyRef: {name: keycloak-initial-admin, key: username}}
             - name: KEYCLOAK_PASSWORD
@@ -32,12 +46,14 @@ spec:
             - {name: KEYCLOAK_AVAILABILITYCHECK_TIMEOUT, value: 300s}
             - {name: IMPORT_FILES_LOCATIONS, value: "/config/*"}
             - {name: IMPORT_VARSUBSTITUTION_ENABLED, value: "true"}
-            - name: REALM_ADMIN_PASSWORD
-              valueFrom: {secretKeyRef: {name: realm-shiftify-dev-users, key: admin-password}}
-            - name: REALM_TEST_PASSWORD
-              valueFrom: {secretKeyRef: {name: realm-shiftify-dev-users, key: test-password}}
             - name: AUTH_PROVISIONER_SECRET
-              valueFrom: {secretKeyRef: {name: realm-shiftify-dev-clients, key: auth-provisioner-secret}}
+              valueFrom: {secretKeyRef: {name: realm-{{ $r }}-clients, key: auth-provisioner-secret}}
+            {{- if .Values.devOnly }}
+            - name: REALM_ADMIN_PASSWORD
+              valueFrom: {secretKeyRef: {name: realm-{{ $r }}-users, key: admin-password}}
+            - name: REALM_TEST_PASSWORD
+              valueFrom: {secretKeyRef: {name: realm-{{ $r }}-users, key: test-password}}
+            {{- end }}
             - {name: JAVA_TOOL_OPTIONS, value: "-XX:MaxRAMPercentage=75"}
           resources:
             requests: {cpu: 100m, memory: 256Mi}
@@ -50,4 +66,4 @@ spec:
       volumes:
         - name: config
           configMap:
-            name: realm-shiftify-dev
+            name: realm-{{ $r }}

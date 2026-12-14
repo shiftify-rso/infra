@@ -1,0 +1,7 @@
+# Realm shiftify-dev on kind (charts/realm).
+realm: shiftify-dev
+displayName: Shiftify (dev)
+envNamespace: shiftify-dev
+extraWebUrls: [http://localhost:5173]   # web's Vite dev server (npm run dev)
+devOnly: true
+devOrgId: 0b9f7c1e-5d3a-4e2b-9a41-6c8d2f7e1a35

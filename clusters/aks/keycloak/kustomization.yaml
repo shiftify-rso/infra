@@ -1,0 +1,13 @@
+# AKS: the public hostname is set by the root app (clusters/aks/apps.yaml → publicUrl). The admin console is
+# blocked at the gateway, so it gets its own URL for a port-forward:
+#   kubectl --context aks-shiftify -n platform port-forward svc/keycloak-service 8080   → http://localhost:8080/auth/admin/
+apiVersion: kustomize.config.k8s.io/v1beta1
+kind: Kustomization
+resources:
+  - ../../../platform/keycloak
+patches:
+  - target: {kind: Keycloak, name: keycloak}
+    patch: |-
+      - op: add
+        path: /spec/hostname/admin
+        value: http://localhost:8080/auth

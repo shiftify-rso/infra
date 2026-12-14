@@ -1,0 +1,10 @@
+# The prod environment namespace: services and their database server.
+apiVersion: v1
+kind: Namespace
+metadata:
+  name: shiftify-prod
+  labels:
+    app.kubernetes.io/part-of: shiftify
+    shiftify.io/tier: environment
+    shiftify.io/environment: prod
+    shiftify.io/gateway-routes: "true"

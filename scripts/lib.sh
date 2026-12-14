@@ -28,6 +28,37 @@ check_aks_context() { # the context must exist and point at this subscription's 
   [ "$server" = "https://$fqdn:443" ] || die "kube context $AKS_CONTEXT points at $server, not at $fqdn: run 'make aks-start'"
 }
 
+# Azure (scripts/aks.sh and the other AKS scripts)
+ENV_FILE="$INFRA_DIR/.env.azure"
+
+confirm() { # confirm <question>: continue only on y/yes
+  local answer=""
+  read -r -p "$1 [y/N] " answer || true
+  [[ "$answer" =~ ^[Yy]([Ee][Ss])?$ ]] || die "stopped; nothing was changed"
+}
+
+load_env() {
+  [ -f "$ENV_FILE" ] || die "$ENV_FILE is missing: run 'make azure-setup' first"
+  local key
+  for key in ARM_SUBSCRIPTION_ID AZURE_REGION AKS_NODE_SIZE AKS_NODE_COUNT \
+             TFSTATE_RESOURCE_GROUP TFSTATE_STORAGE_ACCOUNT TFSTATE_CONTAINER; do
+    local value
+    value=$(grep -E "^$key=" "$ENV_FILE" | tail -1 | cut -d= -f2-)
+    [ -n "$value" ] || die "$key is missing in $ENV_FILE: run 'make azure-setup' again"
+    export "$key=$value"
+  done
+  export TF_VAR_region=$AZURE_REGION TF_VAR_node_size=$AKS_NODE_SIZE TF_VAR_node_count=$AKS_NODE_COUNT
+  export TF_IN_AUTOMATION=1
+}
+
+check_azure() { # logged in, and to the subscription .env.azure was written for
+  require az "$MIN_AZ" az version --query '"azure-cli"' -o tsv
+  az account get-access-token --query expiresOn -o tsv >/dev/null 2>&1 \
+    || die "not logged in to Azure (or the login expired): run 'az login --use-device-code'"
+  [ "$(az account show --query id -o tsv)" = "$ARM_SUBSCRIPTION_ID" ] \
+    || die "the active Azure subscription is not the one in .env.azure: run 'az account set --subscription $ARM_SUBSCRIPTION_ID', or 'make azure-setup' for a new account"
+}
+
 info() { printf '==> %s\n' "$*"; }
 warn() { printf 'warning: %s\n' "$*" >&2; }
 die() { printf 'error: %s\n' "$*" >&2; exit 1; }
