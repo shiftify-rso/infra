@@ -1,6 +1,6 @@
 # clusters/aks
 
-Not implemented yet (Phase 0, AKS part). The AKS cluster runs one environment, prod (`envs/prod`).
+The cluster itself is OpenTofu in `tofu/` (README → AKS). This folder is not implemented yet (Phase 0, AKS part). The AKS cluster runs one environment, prod (`envs/prod`).
 This folder will hold the AKS-only overrides of `platform/*`, mirroring `clusters/kind`:
 - the Envoy proxy as a `LoadBalancer` with the public IP's DNS label, the HTTPS listener and cert-manager issuer (O-edge);
 - gateway rules blocking `/auth/admin` and `/auth/realms/master` (O-edge). There is no Mailpit route here;

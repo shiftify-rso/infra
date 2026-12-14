@@ -11,7 +11,7 @@ Part of [Shiftify](https://github.com/shiftify-rso/shiftify). See the [general s
 | Spec | [SPEC.md](SPEC.md) |
 
 ## Status
-Build plan Phase 0. The local part is done; the AKS part comes next.
+Build plan Phase 0. The local part is done; the AKS part is in progress.
 
 | Area | State |
 |---|---|
@@ -25,7 +25,8 @@ Build plan Phase 0. The local part is done; the AKS part comes next.
 | Mailpit, metrics-server | done |
 | Smoke test, memory measurement | done (all profiles pass; `all` uses 5.8 GiB) |
 | Service database template (`charts/service-db`): generated passwords, access rules, RLS, outbox → Debezium → Kafka | done |
-| AKS (OpenTofu), Argo CD + Image Updater, prod env | next (Phase 0, AKS part) |
+| AKS cluster (OpenTofu): `make aks-up`, `aks-stop`, `aks-start`, `aks-down` | done |
+| Argo CD + Image Updater, prod env | next (Phase 0, AKS part) |
 | TLS + rate limiting at the edge (O-edge), CI for the Connect image | next |
 | RabbitMQ, KEDA | Phase 3 |
 | Observability, deny-all NetworkPolicies, Sealed Secrets, Kafka TLS/users | Phase 4 |
@@ -148,23 +149,49 @@ The cluster runs on a student subscription, and we move to the next teammate's w
 make azure-setup    # prints what to do by hand, waits, then sets the account up (asks before changing anything)
 make azure-check    # only reports whether the account is ready
 ```
-It registers the Azure services we use, picks a region and node size within your vCPU quota, creates the storage for OpenTofu's state, adds a budget that emails you at 50%, 80% and 90% (`BUDGET`, default 100) and writes the settings to `.env.azure` (gitignored, no secrets). It doesn't create the cluster; that comes with the AKS part.
+It registers the Azure services we use, picks a region and node size within your vCPU quota, creates the storage for OpenTofu's state, adds a budget that emails you at 50%, 80% and 90% (`BUDGET`, default 100) and writes the settings to `.env.azure` (gitignored, no secrets). It doesn't create the cluster; `make aks-up` does (below).
 
 **Costs:** the budget only warns. What stops costs is the student subscription's spending limit: when the credit runs out, Azure shuts everything down and never charges you. The script refuses to run if that limit is off.
 
-**Switching accounts:** destroy the cluster on the old account before its credit runs out, log in with the new one and run `make azure-setup`. Each account has its own state, so nothing is copied between them.
+## AKS (prod)
+The prod cluster: 2 x `Standard_E2as_v4` (2 vCPUs, 16 GB) in one zone, Kubernetes 1.36, AKS free tier, with a static public IP and the hostname `shiftify-rso.<region>.cloudapp.azure.com`. OpenTofu code is in `tofu/` (modules in `tofu/modules`, the environment in `tofu/prod`). Its settings and state backend come from `.env.azure`, so nothing account-specific is in Git.
+```sh
+make aks-plan       # show what would change; changes nothing (saves the plan)
+make aks-apply      # apply the saved plan (asks first)
+make aks-up         # plan, ask, apply, then fetch kube context aks-shiftify (about 10 min)
+make aks-stop       # stop the VMs; disks, IP and state stay. Run it whenever you're done
+make aks-start      # start again and refresh the kube context (about 5 min)
+make aks-status     # power state, nodes, hostname
+make aks-down       # destroy the cluster: asks you to type its name. ALL DATA IS LOST
+```
+Scripts that use the cluster check that the kube context `aks-shiftify` points at this subscription's cluster, not at an old or a teammate's one. They add that context without making it the current one, so plain `kubectl` and Tilt keep targeting kind. **The kubeconfig then holds an admin key to prod: never share or commit it.** If it leaks, rotate it with `az aks rotate-certs -g shiftify-prod -n shiftify` (the cluster restarts for about 30 minutes and every old kubeconfig stops working), then run `make aks-start` to fetch the new one.
+
+**Costs** (Dec 2026 prices): about **€6.70 a day running** (nodes €6.00, load balancer about €0.50, two public IPs €0.22) and about €0.25–0.75 a day stopped. Ephemeral OS disks cost nothing, and stop with the VMs. The student credit lasts for roughly 13 running days, so **never leave the cluster running**.
+
+**Upgrades: by hand only, never before a demo or grading.** An upgrade replaces each node with a new one, but the vCPU quota (4 per VM family) has no room for a third node, and AKS doesn't allow "one node down at a time" on our only (system) node pool. So shrink to one node first:
+```sh
+az aks nodepool scale   -g shiftify-prod --cluster-name shiftify -n system --node-count 1
+az aks upgrade          -g shiftify-prod -n shiftify --kubernetes-version <new>   # adds 1 new node, then removes the old one
+az aks nodepool scale   -g shiftify-prod --cluster-name shiftify -n system --node-count 2
+```
+Then set `kubernetes_version` in `tofu/prod/main.tf` to the new minor; `make aks-plan` must show no changes. Don't upgrade with `make aks-up`: it keeps two nodes and asks for a third. While only one node runs, at most 4 of the 6 pods with disks can run (SPEC → Disk budget); the others stay down until the second node is back. Node OS security updates install in place (`Unmanaged` channel), without an upgrade.
+
+**Stop and start** re-create the node VMs (the OS disks are ephemeral): data disks reattach, images are pulled again, and node names change.
+
+**Switching accounts:** before the credit runs out, back up what can't be regenerated (Sealed Secrets key, data you want to keep) and run `make aks-down` on the old account. The teammate then runs `make azure-setup` (new `.env.azure`, new state storage) and `make aks-up`. Each account has its own state, so nothing is copied between them. The hostname is free again once the old IP is deleted.
 
 ## Layout
 ```
 Makefile, Tiltfile, versions.env      entry points and pinned versions
 clusters/kind/                        kind config + kind-only overrides (NodePort gateway, Keycloak hostname, metrics-server)
 clusters/aks/                         (later) AKS overrides
+tofu/modules/, tofu/prod/             OpenTofu: AKS cluster and public IP for prod
 platform/<component>/                 cluster-agnostic base: chart values or kustomize manifests
 charts/service-db/                    template for a service's database, copied into each service's chart
 tilt/service_db.Tiltfile              orders those database objects under Tilt
 envs/dev/                             the dev environment: namespace, services-db, realm, echo + JWT policy
 envs/prod/                            (later) the prod environment on AKS
-scripts/                              cluster, down, smoke, mem, creds, dev-secrets, cdc-reset, azure-setup
+scripts/                              cluster, down, smoke, mem, creds, dev-secrets, cdc-reset, azure-setup, aks
 ```
 
 ## Configuration
